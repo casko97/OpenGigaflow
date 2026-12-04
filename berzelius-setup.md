@@ -3,6 +3,7 @@
 **Useful commands.**
 * `squeue -u $USER`
 * `scancel -u "$USER"`
+* `interactive -A berzelius-2026-XYZ -t 1:00:00 --gpus=1 --constraint thin`
 
 ## Setup instructions
 

@@ -14,3 +14,4 @@
 5. Insall repo dependencies: `pip install -e . --no-build-isolation`
 6. Build C extensions: `python setup.py build_ext --inplace --force`
 7. Install cuda bindings: `pip install cuda-bindings`
+8. Test run on one gpu (from interactive sesson): `SLURM_SUBMIT_DIR="$PWD" bash scripts/berzelius/one-gpu-test.sh`

@@ -929,6 +929,86 @@ def compute_safety_returns(safety_values, safety_costs, terminals, masks, gamma)
     return (safety_advantages + safety_values).masked_fill(~masks, 0.0)
 
 
+class SafetyRolloutFIFO:
+    """CPU-resident, critic-only rollout history with safety-balanced sampling."""
+
+    def __init__(self, rollout_capacity):
+        if rollout_capacity <= 0:
+            raise ValueError(f"rollout_capacity must be positive, got {rollout_capacity}")
+        self.rollout_capacity = rollout_capacity
+        self.rollouts = deque(maxlen=rollout_capacity)
+
+    @property
+    def rollout_count(self):
+        return len(self.rollouts)
+
+    @property
+    def row_count(self):
+        return sum(rollout["returns"].numel() for rollout in self.rollouts)
+
+    @property
+    def positive_row_count(self):
+        return sum(rollout["positive_indices"].numel() for rollout in self.rollouts)
+
+    def append(self, observations, safety_returns, masks):
+        flat_observations = observations.reshape(-1, *observations.shape[2:])
+        flat_returns = safety_returns.reshape(-1)
+        valid_indices = torch.nonzero(masks.reshape(-1), as_tuple=False).flatten()
+        valid_observations = flat_observations[valid_indices].detach().to(device="cpu")
+        valid_returns = flat_returns[valid_indices].detach().to(device="cpu", dtype=torch.float32)
+        self.rollouts.append(
+            {
+                "observations": valid_observations,
+                "returns": valid_returns,
+                "positive_indices": torch.nonzero(valid_returns > 0.0, as_tuple=False).flatten(),
+            }
+        )
+
+    def _sample_rows(self, count, positive_only):
+        counts = [
+            rollout["positive_indices"].numel() if positive_only else rollout["returns"].numel()
+            for rollout in self.rollouts
+        ]
+        total_count = sum(counts)
+        if count == 0:
+            return None, None
+        if total_count == 0:
+            raise ValueError("cannot sample positive safety rows from an all-safe FIFO")
+
+        selected = torch.randint(total_count, (count,))
+        cumulative = 0
+        observation_chunks = []
+        return_chunks = []
+        for rollout, rollout_count in zip(self.rollouts, counts, strict=True):
+            next_cumulative = cumulative + rollout_count
+            selected_here = selected[(selected >= cumulative) & (selected < next_cumulative)] - cumulative
+            cumulative = next_cumulative
+            if selected_here.numel() == 0:
+                continue
+            row_indices = rollout["positive_indices"][selected_here] if positive_only else selected_here
+            observation_chunks.append(rollout["observations"][row_indices])
+            return_chunks.append(rollout["returns"][row_indices])
+        return torch.cat(observation_chunks), torch.cat(return_chunks)
+
+    def sample(self, batch_size, positive_fraction, device):
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        if not 0.0 <= positive_fraction <= 1.0:
+            raise ValueError(f"positive_fraction must be in [0, 1], got {positive_fraction}")
+        if self.row_count == 0:
+            raise ValueError("cannot sample an empty safety FIFO")
+
+        requested_positive = int(round(batch_size * positive_fraction))
+        positive_count = requested_positive if self.positive_row_count else 0
+        uniform_count = batch_size - positive_count
+        positive_observations, positive_returns = self._sample_rows(positive_count, positive_only=True)
+        uniform_observations, uniform_returns = self._sample_rows(uniform_count, positive_only=False)
+        observations = torch.cat([tensor for tensor in (positive_observations, uniform_observations) if tensor is not None])
+        returns = torch.cat([tensor for tensor in (positive_returns, uniform_returns) if tensor is not None])
+        permutation = torch.randperm(batch_size)
+        return observations[permutation].to(device), returns[permutation].to(device), positive_count
+
+
 def abbreviate(num):
     if num < 1e3:
         return f"{VALUE_COLOR}{num}{UNIT_COLOR}"

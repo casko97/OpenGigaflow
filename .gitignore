@@ -4,6 +4,13 @@ __pycache__/
 *$py.class
 *.npy
 
+# logs
+*.err
+*.out
+*.csv
+*.json
+*.yaml
+
 # C extensions
 *.so
 

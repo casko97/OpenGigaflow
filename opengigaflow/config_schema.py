@@ -374,6 +374,13 @@ class TrainingConfig:
 
 
 @dataclass
+class SafetyConfig:
+    enabled: bool = False
+    rollout_capacity: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 8)
+    positive_fraction: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
+
+
+@dataclass
 class EvaluationConfig:
     num_agents: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
     max_sdc_replay_workers: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
@@ -427,6 +434,7 @@ class OpenGigaFlowConfig:
     env: DriveEnvConfig = MISSING
     policy: DrivePolicyConfig = MISSING
     train: TrainingConfig = MISSING
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
     eval: EvaluationConfig | None = None
 
     # Absent from the YAML; normalization materializes these defaults.

@@ -142,7 +142,7 @@ def logits_to_float(logits):
 
 
 class PPOTrainer:
-    def __init__(self, config, vecenv, policy, logger=None):
+    def __init__(self, config, vecenv, policy, logger=None, safety_critic=None):
         allow_tf32 = config["tf32"]
         torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
@@ -248,6 +248,25 @@ class PPOTrainer:
             weight_decay=config["adam_weight_decay"],
         )
         self.optimizer = optimizer
+        self.safety_critic = safety_critic
+        self.safety_updater = None
+        if safety_critic is not None:
+            safety_optimizer = torch.optim.AdamW(
+                safety_critic.parameters(),
+                lr=config["learning_rate"],
+                betas=(config["adam_beta1"], config["adam_beta2"]),
+                eps=config["adam_eps"],
+                weight_decay=config["adam_weight_decay"],
+            )
+            self.safety_updater = SafetyCriticUpdater(
+                safety_critic,
+                safety_optimizer,
+                SafetyRolloutFIFO(config["safety"]["rollout_capacity"]),
+                self.minibatch_size,
+                config["update_epochs"],
+                config["safety"]["positive_fraction"],
+                config["max_grad_norm"],
+            )
 
         critic_params = [param for name, param in self.policy.named_parameters() if "critic" in name]
         critic_param_ids = {id(param) for param in critic_params}
@@ -371,6 +390,7 @@ class PPOTrainer:
             profile("eval_forward", epoch)
             with torch.no_grad(), self.amp_context:
                 logits, value = self.policy.forward_eval(o_device)
+                safety_value = self.safety_critic(o_device).flatten() if self.safety_critic is not None else None
                 logits = logits_to_float(logits)
                 action, logprob, _, cont_action = opengigaflow.pytorch.sample_logits(
                     logits, env_continuous=True, policy=self.uncompiled_policy
@@ -391,8 +411,12 @@ class PPOTrainer:
                 if config["use_value_bootstrapping"]:
                     trunc_mask = (t > 0) & (d == 0)
                     r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
+                    if safety_value is not None:
+                        safety_costs = safety_costs + trunc_mask.to(safety_costs.dtype) * config["gamma"] * safety_value
                 self.rewards[batch_rows, l] = r
                 self.safety_costs[batch_rows, l] = safety_costs
+                if safety_value is not None:
+                    self.safety_values[batch_rows, l] = safety_value
                 self.terminals[batch_rows, l] = done_mask.bool()
                 self.values[batch_rows, l] = value.flatten().float()
                 self.masks[batch_rows, l] = m
@@ -442,6 +466,11 @@ class PPOTrainer:
         profile("train", epoch)
         profile("train_misc", epoch, nest=True)
         losses = defaultdict(float)
+        if self.safety_updater is not None:
+            safety_returns = compute_safety_returns(
+                self.safety_values, self.safety_costs, self.terminals, self.masks, config["gamma"]
+            )
+            losses.update(self.safety_updater.update(self.observations, safety_returns, self.masks))
         self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch)
 
         profile("train_misc", epoch)
@@ -1472,11 +1501,24 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
     torch.manual_seed(torch_seed)
     vecenv = vecenv or load_env(args, seed=env_seed, pin_workers=cpus_bound)
     policy = policy or load_policy(args, vecenv)
+    safety_critic = None
+    if args["safety"]["enabled"]:
+        safety_policy_config = dict(args["policy"])
+        for key in ("actor_hidden_size", "actor_num_layers", "actor_head_layer_norm", "action_type"):
+            safety_policy_config.pop(key)
+        safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_policy_config).to(
+            torch_device(args["train"]["device"])
+        )
 
     if "LOCAL_RANK" in os.environ:
         args["train"]["device"] = "cuda"
         torch.distributed.init_process_group(backend="nccl", world_size=world_size)
         policy = policy.to(local_rank)
+        if safety_critic is not None:
+            safety_critic = safety_critic.to(local_rank)
+            safety_critic = torch.nn.parallel.DistributedDataParallel(
+                safety_critic, device_ids=[local_rank], output_device=local_rank
+            )
         model = torch.nn.parallel.DistributedDataParallel(policy, device_ids=[local_rank], output_device=local_rank)
         model.forward_eval = policy.forward_eval
         policy = model
@@ -1496,10 +1538,10 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
             )
             logger = TensorBoardMirror(logger, tensorboard_logger) if args["wandb"] else tensorboard_logger
 
-    train_config = dict(**args["train"], env=env_name, run_name=args["run_name"])
+    train_config = dict(**args["train"], env=env_name, run_name=args["run_name"], safety=args["safety"])
     if torch.distributed.is_initialized():
         train_config["total_timesteps"] //= torch.distributed.get_world_size()
-    trainer = PPOTrainer(train_config, vecenv, policy, logger)
+    trainer = PPOTrainer(train_config, vecenv, policy, logger, safety_critic=safety_critic)
 
     # relaunching a run name resumes its own trainer_state.pt unless resume_state_path or load_model_path is set
     resume_state_path = args["train"]["resume_state_path"]

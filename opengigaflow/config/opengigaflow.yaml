@@ -258,6 +258,11 @@ policy:
   # Fused CUDA kernels for the per-slot encoders and their max-pool (same bf16 math, fewer activation bytes)
   fused_slot_encoder: true
   action_type: discrete
+safety:
+  # Trains a standalone observation-to-safety-cost critic; it never changes the PPO actor or task critic.
+  enabled: false
+  rollout_capacity: 8
+  positive_fraction: 0.5
 train:
   seed: 42
   # Filename of the final model copy written into train.data_dir when training ends.

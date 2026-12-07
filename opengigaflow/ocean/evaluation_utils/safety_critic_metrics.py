@@ -43,10 +43,10 @@ def binary_ranking_metrics(predictions, labels, alert_rate):
     if total_count == 0:
         raise ValueError("trace contains no transitions")
 
-    ranked_indices = np.argsort(-predictions, kind="stable")
+    alert_mask, ranked_indices = fixed_alert_mask(predictions, alert_rate)
     ranked_labels = labels[ranked_indices]
-    alert_count = max(1, math.ceil(total_count * alert_rate))
-    alert_labels = ranked_labels[:alert_count]
+    alert_count = int(alert_mask.sum())
+    alert_labels = labels[alert_mask]
     metrics = {
         "transition_count": total_count,
         "positive_transition_count": positive_count,
@@ -66,6 +66,16 @@ def binary_ranking_metrics(predictions, labels, alert_rate):
     return metrics
 
 
+def fixed_alert_mask(predictions, alert_rate):
+    if not 0.0 < alert_rate <= 1.0:
+        raise ValueError("alert_rate must be in (0, 1]")
+    ranked_indices = np.argsort(-predictions, kind="stable")
+    alert_count = max(1, math.ceil(len(predictions) * alert_rate))
+    alert_mask = np.zeros(len(predictions), dtype=np.bool_)
+    alert_mask[ranked_indices[:alert_count]] = True
+    return alert_mask, ranked_indices
+
+
 def _auroc(predictions, labels, positive_count, negative_count):
     sorted_indices = np.argsort(predictions, kind="stable")
     sorted_predictions = predictions[sorted_indices]
@@ -78,6 +88,52 @@ def _auroc(predictions, labels, positive_count, negative_count):
         ranks[sorted_indices[rank_start:rank_end]] = (rank_start + 1 + rank_end) / 2.0
         rank_start = rank_end
     return float((ranks[labels].sum() - positive_count * (positive_count + 1) / 2.0) / (positive_count * negative_count))
+
+
+def event_warning_metrics(safety_costs, agent_ids, step_indices, terminals, truncations, alert_mask, horizon_steps):
+    """Measure whether alerts occur before new safety events in the same agent episode."""
+    event_count = 0
+    warning_leads_steps = []
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        episode_start = 0
+        for row_idx, row in enumerate(agent_rows):
+            if not (terminals[row] or truncations[row]):
+                continue
+            event_count += _measure_episode_warnings(
+                safety_costs,
+                agent_rows[episode_start : row_idx + 1],
+                alert_mask,
+                horizon_steps,
+                warning_leads_steps,
+            )
+            episode_start = row_idx + 1
+        event_count += _measure_episode_warnings(
+            safety_costs, agent_rows[episode_start:], alert_mask, horizon_steps, warning_leads_steps
+        )
+
+    warned_event_count = len(warning_leads_steps)
+    return {
+        "event_count": event_count,
+        "warned_event_count": warned_event_count,
+        "event_warning_recall": warned_event_count / event_count if event_count else None,
+        "mean_warning_lead_steps": float(np.mean(warning_leads_steps)) if warning_leads_steps else None,
+        "median_warning_lead_steps": float(np.median(warning_leads_steps)) if warning_leads_steps else None,
+    }
+
+
+def _measure_episode_warnings(safety_costs, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
+    if len(episode_rows) == 0:
+        return 0
+    positive_costs = safety_costs[episode_rows] > 0.0
+    event_indices = np.flatnonzero(np.logical_and(positive_costs, np.r_[True, ~positive_costs[:-1]]))
+    for event_idx in event_indices:
+        window_start = max(0, event_idx - horizon_steps)
+        alert_indices = np.flatnonzero(alert_mask[episode_rows[window_start:event_idx]])
+        if len(alert_indices):
+            warning_leads_steps.append(event_idx - (window_start + alert_indices[0]))
+    return len(event_indices)
 
 
 def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
@@ -102,8 +158,29 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         np.asarray(trace["truncation"]),
         horizon_steps,
     )
+    alert_mask, _ = fixed_alert_mask(predictions, alert_rate)
+    event_metrics = event_warning_metrics(
+        np.asarray(trace["safety_cost"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        alert_mask,
+        horizon_steps,
+    )
     return {
         "horizon_seconds": horizon_seconds,
         "horizon_steps": horizon_steps,
         **binary_ranking_metrics(predictions, labels, alert_rate),
+        **event_metrics,
+        "mean_warning_lead_seconds": (
+            event_metrics["mean_warning_lead_steps"] * dt_seconds
+            if event_metrics["mean_warning_lead_steps"] is not None
+            else None
+        ),
+        "median_warning_lead_seconds": (
+            event_metrics["median_warning_lead_steps"] * dt_seconds
+            if event_metrics["median_warning_lead_steps"] is not None
+            else None
+        ),
     }

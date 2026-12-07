@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import analyze_trace, future_safety_labels
 
@@ -54,3 +55,24 @@ def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics(
 
     assert report["auroc"] is None
     assert report["average_precision"] is None
+
+
+def test_analyze_trace_reports_warning_lead_time_before_new_safety_events():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.9, 0.8, 0.1, 0.7, 0.2]),
+            "safety_cost": np.array([0.0, 0.0, 1.0, 0.0, 1.0]),
+            "agent_id": np.zeros(5, dtype=np.int32),
+            "step_index": np.arange(5),
+            "terminal": np.array([False, False, False, False, True]),
+            "truncation": np.zeros(5, dtype=bool),
+        },
+        dt_seconds=0.1,
+        horizon_seconds=0.2,
+        alert_rate=0.6,
+    )
+
+    assert report["event_count"] == 2
+    assert report["warned_event_count"] == 2
+    assert report["event_warning_recall"] == 1.0
+    assert report["mean_warning_lead_seconds"] == pytest.approx(0.15)

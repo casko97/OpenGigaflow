@@ -216,6 +216,8 @@ class PPOTrainer:
         self.values = torch.zeros(segments, horizon, device=device)
         self.logprobs = torch.zeros(segments, horizon, device=device)
         self.rewards = torch.zeros(segments, horizon, device=device)
+        self.safety_costs = torch.zeros(segments, horizon, device=device)
+        self.safety_values = torch.zeros(segments, horizon, device=device)
         self.terminals = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
         self.masks = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
         self.ep_lengths = torch.zeros(total_agents, dtype=torch.int32)
@@ -349,7 +351,7 @@ class PPOTrainer:
         full_rows = 0
         while full_rows < self.segments:
             profile("env", epoch)
-            o, r, d, t, info, env_id, mask, _safety_costs = self.vecenv.recv()
+            o, r, d, t, info, env_id, mask, safety_costs = self.vecenv.recv()
 
             profile("eval_misc", epoch)
             env_id = slice(env_id[0], env_id[-1] + 1)
@@ -360,6 +362,7 @@ class PPOTrainer:
             # .float() is a no-op for float32 rollouts and widens float16 ones
             o_device = torch.as_tensor(o).to(device=device, dtype=self.observations.dtype, non_blocking=True).float()
             r = torch.as_tensor(r).to(device)
+            safety_costs = torch.as_tensor(safety_costs).to(device)
             d = torch.as_tensor(d).to(device)
             t = torch.as_tensor(t).to(device)
             m = torch.as_tensor(mask).to(device)
@@ -389,6 +392,7 @@ class PPOTrainer:
                     trunc_mask = (t > 0) & (d == 0)
                     r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
                 self.rewards[batch_rows, l] = r
+                self.safety_costs[batch_rows, l] = safety_costs
                 self.terminals[batch_rows, l] = done_mask.bool()
                 self.values[batch_rows, l] = value.flatten().float()
                 self.masks[batch_rows, l] = m
@@ -912,6 +916,17 @@ def compute_puff_advantage(values, rewards, terminals, gamma, gae_lambda):
     advantages = torch.zeros_like(values)
     torch.ops.opengigaflow.compute_puff_advantage(values, rewards, terminals, advantages, gamma, gae_lambda)
     return advantages.to(device)
+
+
+def compute_safety_returns(safety_values, safety_costs, terminals, masks, gamma):
+    """Discounted composite-cost targets for the standalone safety critic.
+
+    Masked rows terminate the target sequence, matching reward GAE. Callers
+    provide any truncation bootstrap in ``safety_costs`` before this function.
+    """
+    effective_terminals = (terminals | ~masks).float()
+    safety_advantages = compute_puff_advantage(safety_values, safety_costs, effective_terminals, gamma, 1.0)
+    return (safety_advantages + safety_values).masked_fill(~masks, 0.0)
 
 
 def abbreviate(num):

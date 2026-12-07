@@ -1,0 +1,68 @@
+***********************************
+You have loaded Miniforge3 24.7.1-2
+***********************************
+
+---------------------------------------------------------------------------------------------------
+NOTE: NSC strongly advises against placing 'mamba activate', 'conda activate',
+      or Conda initialization commands in shell initialization files such as
+      '.bashrc' or '.bash_profile'. These commands substantially alter the
+      environment and can cause unpredictable, difficult-to-diagnose issues.
+---------------------------------------------------------------------------------------------------
+
+*************************************************** 
+ You have loaded a buildenv module 
+*************************************************** 
+The buildenv-gcccuda/12.1.1-gcc12.3.0 module makes available: 
+ - GCC: 12.3.0 
+ - CUDA: 12.1.1 
+ - OpenMPI: 4.1.5 
+ - FFTW: 3.3.10 
+ - OpenBLAS: 0.3.23 
+ - ScaLAPACK: 2.2.0 
+ - MAGMA: 2.7.1 
+ - Eigen: 3.4.0 
+ - OpenCV: 4.8.0 
+ - LLVM: 17.0.1 
+ 
+These libraries are accessible via the standard environment 
+variables CPATH (for headers) and LIBRARY_PATH (for libraries), 
+which are picked up automatically by the compiler toolchain. 
+ 
+[2026-12-07T09:23:05.077] error: _handle_stat_jobacct: Took usec=11431207, which is more than MessageTimeout (10s). The result won't be delivered
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_inductor/compile_fx.py:321: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+  warnings.warn(
+[rank3]:W1207 09:24:14.267000 1559107 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank5]:W1207 09:24:14.276000 1559109 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank4]:W1207 09:24:14.277000 1559108 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank0]:W1207 09:24:14.926000 1559104 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank2]:W1207 09:24:14.928000 1559106 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank6]:W1207 09:24:14.932000 1559110 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank1]:W1207 09:24:14.933000 1559105 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[rank7]:W1207 09:24:15.927000 1559111 /proj/rpl-soro/users/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/_logging/_internal.py:1204] [2/0] Profiler function <class 'torch.autograd.profiler.record_function'> will be ignored
+[2026-12-07T09:24:52.528] error: _handle_stat_jobacct: Took usec=102390578, which is more than MessageTimeout (10s). The result won't be delivered
+/home/x_carsk/.conda/envs/opengigaflow.venv/lib/python3.11/site-packages/torch/distributed/c10d_logger.py:83: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  return func(*args, **kwargs)
+[2026-12-07T09:27:38.430] error: _handle_stat_jobacct: Took usec=243196215, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:39.713] error: _handle_stat_jobacct: Took usec=219302755, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:40.104] error: _handle_stat_jobacct: Took usec=194492390, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:41.733] error: _handle_stat_jobacct: Took usec=171020039, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.144] error: _handle_stat_jobacct: Took usec=146334837, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.318] error: _handle_stat_jobacct: Took usec=121351419, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.419] error: _handle_stat_jobacct: Took usec=96321080, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.528] error: _handle_stat_jobacct: Took usec=71322284, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.623] error: _handle_stat_jobacct: Took usec=46316854, which is more than MessageTimeout (10s). The result won't be delivered
+[2026-12-07T09:27:42.872] error: _handle_stat_jobacct: Took usec=21198414, which is more than MessageTimeout (10s). The result won't be delivered

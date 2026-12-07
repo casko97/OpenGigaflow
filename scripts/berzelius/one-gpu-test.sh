@@ -9,13 +9,14 @@
 #SBATCH --output=ogf_gpu_test_%j.out
 #SBATCH --error=ogf_gpu_test_%j.err
 
-set -euo pipefail
+set -eo pipefail
 
 cd "${SLURM_SUBMIT_DIR}"
 
 module load Miniforge3/24.7.1-2-hpc1-bdist
 mamba activate opengigaflow.venv
 module load buildenv-gcccuda/12.1.1-gcc12.3.0
+set -u
 
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1

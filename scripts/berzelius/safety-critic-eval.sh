@@ -1,0 +1,69 @@
+#!/bin/bash
+#SBATCH --job-name=ogf_safety_eval
+#SBATCH --account=berzelius-2026-211
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=0
+#SBATCH --time=01:00:00
+#SBATCH --output=ogf_safety_eval_%j.out
+#SBATCH --error=ogf_safety_eval_%j.err
+#
+# Submit from the checkout root, for example:
+#   RUN_DIR=experiments/safety_critic_smoke_18644909 sbatch scripts/berzelius/safety-critic-eval.sh
+#
+# This evaluates a safety-enabled checkpoint without changing its actions, then
+# analyzes the trace written by evaluation. Override NUM_SCENARIOS,
+# SCENARIO_LENGTH, or ALERT_RATE for a larger diagnostic run.
+set -eo pipefail
+
+cd "${SLURM_SUBMIT_DIR}"
+
+module load Miniforge3/24.7.1-2-hpc1-bdist
+mamba activate opengigaflow.venv
+module load buildenv-gcccuda/12.1.1-gcc12.3.0
+
+set -u
+
+run_dir=${RUN_DIR:?Set RUN_DIR to the training run directory}
+model_path="${run_dir}/final_model.pt"
+num_scenarios=${NUM_SCENARIOS:-8}
+scenario_length=${SCENARIO_LENGTH:-500}
+eval_agents=${EVAL_AGENTS:-64}
+eval_workers=${EVAL_WORKERS:-2}
+dt_seconds=${DT_SECONDS:-0.0667}
+alert_rate=${ALERT_RATE:-0.05}
+output_subdir="safety_critic_${SLURM_JOB_ID}"
+output_dir_name="safety_critic_eval"
+trace_path="${run_dir}/${output_dir_name}/selfplay_fast/${output_subdir}/safety_critic_trace.npz"
+
+[[ -f "$model_path" ]] || { echo "Missing checkpoint: $model_path" >&2; exit 1; }
+[[ -f "${run_dir}/trainer_state.pt" ]] || { echo "Missing safety critic state: ${run_dir}/trainer_state.pt" >&2; exit 1; }
+[[ "$num_scenarios" =~ ^[1-9][0-9]*$ ]] || { echo "NUM_SCENARIOS must be a positive integer" >&2; exit 2; }
+[[ "$scenario_length" =~ ^[1-9][0-9]*$ ]] || { echo "SCENARIO_LENGTH must be a positive integer" >&2; exit 2; }
+[[ "$eval_agents" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_AGENTS must be a positive integer" >&2; exit 2; }
+[[ "$eval_workers" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_WORKERS must be a positive integer" >&2; exit 2; }
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+
+python setup.py build_ext --inplace --force
+
+python -m opengigaflow.rl eval selfplay_fast \
+    "load_model_path=${model_path}" \
+    "eval.num_scenarios=${num_scenarios}" \
+    "eval.num_agents=${eval_agents}" \
+    "vec.num_envs=${eval_workers}" \
+    "env.scenario_length=${scenario_length}" \
+    "eval.output_dir_name=${output_dir_name}" \
+    "eval.output_subdir=${output_subdir}" \
+    "eval.render_filter=null" \
+    "eval.capture_observations=false"
+
+[[ -f "$trace_path" ]] || { echo "Expected trace was not written: $trace_path" >&2; exit 1; }
+python scripts/eval/analyze_safety_critic_trace.py "$trace_path" \
+    --dt-seconds="$dt_seconds" \
+    --alert-rate="$alert_rate"

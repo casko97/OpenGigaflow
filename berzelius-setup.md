@@ -18,19 +18,39 @@
 
 ## Train
 
-`RUN_NAME=baseline sbatch -A <account> scripts/berzelius/full-training.sh`
+Launch training script:
+
+``` bash
+RUN_NAME=my_run_name sbatch -A <account> scripts/berzelius/full-training.sh
+```
+
+## Eval
+
+Requests one fat node with 8 GPUs, 128 CPUs, and all node RAM; then runs the full 80,000-scenario selfplay benchmark as eight Slurm GPU shards. Defaults: `WORKERS_PER_GPU=60` and `RENDER_FILTER=all_infractions`
+
+Submit: 
+``` bash
+RUN_NAME=my_run_name sbatch -A berzelius-2026-XYZ scripts/berzelius/eval-selfplay.sh
+```
+
+Render failures and open browser (via popup from vscode):
+``` bash
+cd experiments/baseline_short_2/eval/selfplay_fast/20261207-154715/failures/rendered_replays # cd to render folder
+python -m http.server 8003 --bind 127.0.0.1 # launch server
+```
+
 
 ## Profiling
 
 ### One gpu: 
 
 ``` bash
-sbatch -A berzelius-2026-211 scripts/berzelius/one-gpu-load-profiling.sh
+sbatch -A berzelius-2026-XYX scripts/berzelius/one-gpu-load-profiling.sh
 ```
 
 ### Multi gpu: 
 ``` bash
-sbatch -A berzelius-2026-211 scripts/berzelius/multi-gpu-load-profiling.sh
+sbatch -A berzelius-2026-XYZ scripts/berzelius/multi-gpu-load-profiling.sh
 ```
 
 The effective PPO training settings remain unchanged, but each 393,216-sample minibatch is split into three 131,072-sample microbatches using gradient accumulation. This preserves the effective batch size, optimizer steps, and learning behavior, apart from minor floating-point differences.

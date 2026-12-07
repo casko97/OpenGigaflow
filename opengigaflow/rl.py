@@ -1777,6 +1777,7 @@ def eval(
             replay_output_dir=replay_output_dir,
             capture_observations=render_scenarios and eval_config["capture_observations"],
             evaluation_policy_cache=evaluation_policy_cache,
+            safety_critic_trace_path=os.path.join(benchmark_output_dir, "safety_critic_trace.npz"),
         )
         summary = drive_benchmark._write_eval_reports(summaries, benchmark_output_dir, num_scenarios)
         benchmark_results[benchmark["name"]] = {
@@ -1830,6 +1831,37 @@ def _require_finite_eval_batch(batch_array, what, num_workers, worker_env_kwargs
     raise opengigaflow.APIUsageError(f"Non-finite {what} from {details}")
 
 
+class SafetyCriticTrace:
+    """Per-transition critic predictions and realized safety costs for one benchmark."""
+
+    def __init__(self):
+        self.predictions = []
+        self.costs = []
+        self.agent_ids = []
+        self.step_indices = []
+        self.terminals = []
+        self.truncations = []
+
+    def append(self, predictions, costs, agent_ids, step_index, terminals, truncations):
+        self.predictions.append(predictions.astype(np.float32, copy=True))
+        self.costs.append(costs.astype(np.float32, copy=True))
+        self.agent_ids.append(agent_ids.astype(np.int32, copy=True))
+        self.step_indices.append(np.full(len(agent_ids), step_index, dtype=np.int32))
+        self.terminals.append(terminals.astype(np.bool_, copy=True))
+        self.truncations.append(truncations.astype(np.bool_, copy=True))
+
+    def save(self, path):
+        np.savez_compressed(
+            path,
+            prediction=np.concatenate(self.predictions),
+            safety_cost=np.concatenate(self.costs),
+            agent_id=np.concatenate(self.agent_ids),
+            step_index=np.concatenate(self.step_indices),
+            terminal=np.concatenate(self.terminals),
+            truncation=np.concatenate(self.truncations),
+        )
+
+
 def _run_eval_rollout(
     args,
     worker_env_kwargs,
@@ -1842,6 +1874,7 @@ def _run_eval_rollout(
     capture_observations=False,
     episode_id_offset=0,
     evaluation_policy_cache=None,
+    safety_critic_trace_path=None,
 ):
     """Roll out a deterministic policy over the workers and gather evaluation episode summaries."""
     num_workers = len(worker_env_kwargs)
@@ -1884,6 +1917,7 @@ def _run_eval_rollout(
         safety_critic = evaluation_policy_cache["safety_critic"]
         if safety_critic is not None:
             safety_critic.eval()
+        safety_critic_trace = SafetyCriticTrace() if safety_critic is not None and safety_critic_trace_path else None
         if "policy_forward_eval" not in evaluation_policy_cache:
             policy_forward_eval = policy.forward_eval
             eval_sample_logits = opengigaflow.pytorch.sample_logits
@@ -1940,7 +1974,7 @@ def _run_eval_rollout(
 
         episode_summaries = []
         scenario_progress = tqdm(total=expected_episodes, desc=desc, unit="scenario")
-        for _ in range(total_steps):
+        for step_index in range(total_steps):
             with torch.no_grad(), eval_amp_context:
                 environment_obs_tensor = torch.as_tensor(obs, device=device)
                 if padding_agent_count:
@@ -1948,6 +1982,7 @@ def _run_eval_rollout(
                 else:
                     policy_obs_tensor = environment_obs_tensor
                 logits, value = policy_forward_eval(policy_obs_tensor)
+                safety_prediction = safety_critic(policy_obs_tensor).flatten() if safety_critic is not None else None
                 action, logprob, entropy, cont_action = eval_sample_logits(
                     logits,
                     action_selection=action_selection,
@@ -1977,7 +2012,17 @@ def _run_eval_rollout(
                     entropy,
                 )
 
-            obs, _, _, _, infos = vecenv.step(action)
+            vecenv.send(action)
+            obs, _, terminals, truncations, infos, agent_ids, _, safety_costs = vecenv.recv()
+            if safety_critic_trace is not None:
+                safety_critic_trace.append(
+                    safety_prediction[:agents_per_batch].float().cpu().numpy(),
+                    safety_costs,
+                    agent_ids,
+                    step_index,
+                    terminals,
+                    truncations,
+                )
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]
                 for item in worker_items:
@@ -2009,6 +2054,8 @@ def _run_eval_rollout(
             f"but received {len(episode_summaries)}. Writing the available results.",
             file=sys.stderr,
         )
+    if safety_critic_trace is not None:
+        safety_critic_trace.save(safety_critic_trace_path)
     return episode_summaries
 
 
@@ -2181,12 +2228,10 @@ def load_policy(args, vecenv):
 
 def load_safety_critic(args, vecenv):
     """Load the standalone safety critic recorded with a safety-enabled policy checkpoint."""
-    if not args["safety"]["enabled"]:
+    if not args["safety"]["enabled"] or args["load_model_path"] is None:
         return None
 
     model_path = args["load_model_path"]
-    if model_path is None:
-        raise opengigaflow.APIUsageError("Safety critic evaluation requires load_model_path")
     trainer_state_path = os.path.join(drive_benchmark.resolve_run_dir(model_path), "trainer_state.pt")
     if not os.path.isfile(trainer_state_path):
         raise opengigaflow.APIUsageError(f"Safety critic state not found: {trainer_state_path}")

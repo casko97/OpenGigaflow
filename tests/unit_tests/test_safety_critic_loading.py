@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 import yaml
@@ -36,6 +37,7 @@ def test_load_safety_critic_restores_the_standalone_sidecar(tmp_path, monkeypatc
     run_dir.mkdir()
     model_path = run_dir / "final_model.pt"
     model_path.write_bytes(b"")
+    (run_dir / "config.yaml").write_text("safety: {}\n")
     torch.save({"safety_critic": {"state_dict": {"bias": torch.tensor(2.5)}}}, run_dir / "trainer_state.pt")
     monkeypatch.setattr(rl.drive_torch, "SafetyCritic", TinySafetyCritic)
 
@@ -75,3 +77,25 @@ def test_checkpoint_safety_configuration_enables_evaluation_loading(tmp_path):
     loaded_args, _ = evaluation_utils.load_checkpoint_architecture(eval_args)
 
     assert loaded_args["safety"]["enabled"] is True
+
+
+def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
+    trace = rl.SafetyCriticTrace()
+    trace.append(
+        predictions=torch.tensor([0.2, 0.8]).numpy(),
+        costs=torch.tensor([0.0, 1.0]).numpy(),
+        agent_ids=torch.tensor([3, 4]).numpy(),
+        step_index=7,
+        terminals=torch.tensor([False, True]).numpy(),
+        truncations=torch.tensor([False, False]).numpy(),
+    )
+    trace_path = tmp_path / "safety_critic_trace.npz"
+
+    trace.save(trace_path)
+
+    with np.load(trace_path) as trace_file:
+        np.testing.assert_allclose(trace_file["prediction"], [0.2, 0.8])
+        assert trace_file["safety_cost"].tolist() == [0.0, 1.0]
+        assert trace_file["agent_id"].tolist() == [3, 4]
+        assert trace_file["step_index"].tolist() == [7, 7]
+        assert trace_file["terminal"].tolist() == [False, True]

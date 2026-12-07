@@ -60,6 +60,11 @@ class ZeroPolicy(torch.nn.Module):
         return self.action_table[actions.long()]
 
 
+class ZeroSafetyCritic(torch.nn.Module):
+    def forward(self, observations):
+        return torch.zeros((len(observations), 1), device=observations.device)
+
+
 def _load_config():
     return rl.load_config("opengigaflow", overrides=[])
 
@@ -366,6 +371,34 @@ def test_standalone_eval_of_another_benchmark_reports_nothing_to_wandb(tmp_path,
     assert requested_run_paths == []
     assert stored_summary == WANDB_TRAINING_SUMMARY
     assert len(stored_history) == 1
+
+
+def test_benchmark_evaluation_writes_safety_critic_trace(tmp_path, monkeypatch):
+    benchmark_config_path = _write_benchmark_config(
+        tmp_path / "benchmark.yaml",
+        name="carla_test",
+        map_dir=CARLA_MAP_DIR,
+        simulation_mode="gigaflow",
+        num_maps=CARLA_MAP_COUNT,
+        num_scenarios=CARLA_SCENARIO_COUNT,
+        scenario_length=CARLA_SCENARIO_LENGTH,
+        max_agents_per_env=8,
+        control_mode="control_vehicles",
+    )
+    args = _standalone_eval_args(benchmark_config_path)
+    args["safety"]["enabled"] = True
+    run_dir = tmp_path / "checkpoint"
+    _write_checkpoint_run_dir(run_dir, args)
+    monkeypatch.setattr(rl, "load_safety_critic", lambda args, vecenv: ZeroSafetyCritic())
+
+    rl.eval(env_name="opengigaflow", args=args, policy=ZeroPolicy(), eval_output_dir=str(run_dir))
+
+    trace_path = next(run_dir.glob("carla_test/*/safety_critic_trace.npz"))
+    with np.load(trace_path) as trace:
+        assert len(trace["prediction"]) > 0
+        assert len(trace["prediction"]) == len(trace["safety_cost"])
+        assert np.isfinite(trace["prediction"]).all()
+        assert np.isin(trace["safety_cost"], [0.0, 1.0]).all()
 
 
 @pytest.mark.parametrize("saved_yellow_remaining", [None, False, True], ids=["absent", "off", "on"])

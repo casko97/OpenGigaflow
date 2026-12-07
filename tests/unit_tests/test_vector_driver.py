@@ -106,9 +106,10 @@ def test_driver_env_is_released_but_stays_readable():
     assert vecenv.driver_env.close_count == 1
 
 
-def test_recv_returns_safety_costs_aligned_with_the_step_batch():
+@pytest.mark.parametrize("backend", ["Serial", "Multiprocessing"])
+def test_recv_returns_safety_costs_aligned_with_the_step_batch(backend):
     vecenv = opengigaflow.vector.make(
-        SafetyCostEnv, backend="Multiprocessing", num_envs=2, num_workers=2, batch_size=2
+        SafetyCostEnv, backend=backend, num_envs=2, num_workers=2, batch_size=2
     )
     try:
         vecenv.async_reset(seed=1)

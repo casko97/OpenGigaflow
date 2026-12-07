@@ -149,12 +149,12 @@ class Serial:
         return (
             self.observations,
             self.rewards,
-            self.safety_costs,
             self.terminals,
             self.truncations,
             self.infos,
             self.agent_ids,
             self.masks,
+            self.safety_costs,
         )
 
     def close(self):

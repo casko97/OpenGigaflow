@@ -127,6 +127,8 @@ def load_checkpoint_architecture(args):
 
     merged = copy.deepcopy(args)
     merged["policy"].update(_require_mapping(checkpoint_config.get("policy"), "checkpoint config policy"))
+    if "safety" in checkpoint_config:
+        merged["safety"].update(_require_mapping(checkpoint_config["safety"], "checkpoint config safety"))
     checkpoint_env = _require_mapping(checkpoint_config.get("env"), "checkpoint config env")
     accepted_env_keys = opengigaflow_constructor_keys()
     # a config saved before this obs column existed carries no key: that policy has no such column

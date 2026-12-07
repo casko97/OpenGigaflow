@@ -1879,6 +1879,11 @@ def _run_eval_rollout(
             policy = load_policy(args, vecenv)
             evaluation_policy_cache["policy"] = policy
         policy.eval()
+        if "safety_critic" not in evaluation_policy_cache:
+            evaluation_policy_cache["safety_critic"] = load_safety_critic(args, vecenv)
+        safety_critic = evaluation_policy_cache["safety_critic"]
+        if safety_critic is not None:
+            safety_critic.eval()
         if "policy_forward_eval" not in evaluation_policy_cache:
             policy_forward_eval = policy.forward_eval
             eval_sample_logits = opengigaflow.pytorch.sample_logits
@@ -2172,6 +2177,32 @@ def load_policy(args, vecenv):
         policy = opengigaflow.pytorch.load_policy_weights(policy, checkpoint)
 
     return policy
+
+
+def load_safety_critic(args, vecenv):
+    """Load the standalone safety critic recorded with a safety-enabled policy checkpoint."""
+    if not args["safety"]["enabled"]:
+        return None
+
+    model_path = args["load_model_path"]
+    if model_path is None:
+        raise opengigaflow.APIUsageError("Safety critic evaluation requires load_model_path")
+    trainer_state_path = os.path.join(drive_benchmark.resolve_run_dir(model_path), "trainer_state.pt")
+    if not os.path.isfile(trainer_state_path):
+        raise opengigaflow.APIUsageError(f"Safety critic state not found: {trainer_state_path}")
+
+    device = torch_device(args["train"]["device"])
+    trainer_state = torch.load(trainer_state_path, map_location=device, weights_only=False)
+    safety_state = trainer_state.get("safety_critic")
+    if not isinstance(safety_state, dict) or "state_dict" not in safety_state:
+        raise opengigaflow.APIUsageError(f"Safety critic state missing from: {trainer_state_path}")
+
+    safety_policy_config = dict(args["policy"])
+    for key in ("actor_hidden_size", "actor_num_layers", "actor_head_layer_norm", "action_type"):
+        safety_policy_config.pop(key)
+    safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_policy_config).to(device)
+    safety_critic.load_state_dict(clean_policy_state_dict(safety_state["state_dict"]))
+    return safety_critic
 
 
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "config")

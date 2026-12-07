@@ -1,0 +1,77 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+import yaml
+
+from opengigaflow import APIUsageError, rl
+from opengigaflow.ocean.evaluation_utils import evaluation_utils
+
+
+class TinySafetyCritic(torch.nn.Module):
+    def __init__(self, environment, **kwargs):
+        super().__init__()
+        self.environment = environment
+        self.kwargs = kwargs
+        self.bias = torch.nn.Parameter(torch.zeros(()))
+
+
+def _safety_load_args(model_path, enabled=True):
+    return {
+        "safety": {"enabled": enabled},
+        "load_model_path": str(model_path),
+        "train": {"device": "cpu"},
+        "policy": {
+            "actor_hidden_size": 32,
+            "actor_num_layers": 2,
+            "actor_head_layer_norm": True,
+            "action_type": "discrete",
+            "backbone_hidden_size": 16,
+        },
+    }
+
+
+def test_load_safety_critic_restores_the_standalone_sidecar(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    model_path = run_dir / "final_model.pt"
+    model_path.write_bytes(b"")
+    torch.save({"safety_critic": {"state_dict": {"bias": torch.tensor(2.5)}}}, run_dir / "trainer_state.pt")
+    monkeypatch.setattr(rl.drive_torch, "SafetyCritic", TinySafetyCritic)
+
+    critic = rl.load_safety_critic(_safety_load_args(model_path), SimpleNamespace(driver_env="driver-env"))
+
+    assert isinstance(critic, TinySafetyCritic)
+    assert critic.environment == "driver-env"
+    assert critic.kwargs == {"backbone_hidden_size": 16}
+    assert critic.bias.item() == 2.5
+
+
+def test_load_safety_critic_is_absent_for_policy_only_checkpoint(tmp_path):
+    model_path = tmp_path / "final_model.pt"
+    model_path.write_bytes(b"")
+
+    assert rl.load_safety_critic(_safety_load_args(model_path, enabled=False), SimpleNamespace()) is None
+
+
+def test_load_safety_critic_requires_a_sidecar_for_safety_enabled_checkpoint(tmp_path):
+    model_path = tmp_path / "final_model.pt"
+    model_path.write_bytes(b"")
+
+    with pytest.raises(APIUsageError, match="Safety critic state not found"):
+        rl.load_safety_critic(_safety_load_args(model_path), SimpleNamespace(driver_env="driver-env"))
+
+
+def test_checkpoint_safety_configuration_enables_evaluation_loading(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    model_path = run_dir / "final_model.pt"
+    model_path.write_bytes(b"")
+    (run_dir / "config.yaml").write_text(
+        yaml.safe_dump({"policy": {}, "env": {}, "policy_name": "DrivePolicy", "safety": {"enabled": True}})
+    )
+    eval_args = {"load_model_path": str(model_path), "policy": {}, "env": {}, "safety": {"enabled": False}}
+
+    loaded_args, _ = evaluation_utils.load_checkpoint_architecture(eval_args)
+
+    assert loaded_args["safety"]["enabled"] is True

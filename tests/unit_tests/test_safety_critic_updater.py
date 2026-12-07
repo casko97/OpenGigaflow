@@ -27,6 +27,8 @@ def test_updater_changes_only_the_standalone_safety_critic():
     assert stats["safety_critic_updates"] == 4
     assert stats["safety_critic_fifo_rows"] == 4
     assert stats["safety_critic_positive_rows"] == 1
+    assert stats["safety_critic_positive_fraction"] == 0.5
+    assert torch.isfinite(torch.tensor(stats["safety_critic_explained_variance"]))
     assert not torch.equal(safety_critic.weight, safety_weight_before)
     torch.testing.assert_close(task_critic.weight, task_weight_before)
 

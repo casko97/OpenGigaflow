@@ -1078,6 +1078,10 @@ class SafetyCriticUpdater:
         total_updates = updates_per_epoch * self.update_epochs
         loss_sum = 0.0
         positive_rows_sum = 0
+        target_sum = 0.0
+        target_square_sum = 0.0
+        residual_square_sum = 0.0
+        sample_count = 0
         for _ in range(total_updates):
             batch_observations, batch_returns, positive_rows = self.fifo.sample(
                 self.minibatch_size, self.positive_fraction, device
@@ -1090,12 +1094,21 @@ class SafetyCriticUpdater:
             self.optimizer.step()
             loss_sum += loss.detach().item()
             positive_rows_sum += positive_rows
+            target_sum += batch_returns.sum().item()
+            target_square_sum += batch_returns.square().sum().item()
+            residual_square_sum += (batch_returns - predictions.detach()).square().sum().item()
+            sample_count += batch_returns.numel()
+
+        target_variance = target_square_sum / sample_count - (target_sum / sample_count) ** 2
+        explained_variance = float("nan") if target_variance <= 0.0 else 1.0 - residual_square_sum / sample_count / target_variance
 
         return {
             "safety_critic_loss": loss_sum / total_updates,
             "safety_critic_updates": total_updates,
             "safety_critic_fifo_rows": self.fifo.row_count,
             "safety_critic_positive_rows": positive_rows_sum / total_updates,
+            "safety_critic_positive_fraction": self.fifo.positive_row_count / self.fifo.row_count,
+            "safety_critic_explained_variance": explained_variance,
         }
 
 

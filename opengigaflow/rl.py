@@ -75,7 +75,7 @@ from torch.utils.cpp_extension import CUDA_HOME, ROCM_HOME  # noqa: E402
 
 # assumes the op was built with its CUDA kernel whenever torch finds a CUDA / HIP toolkit at import (as setup.py does)
 ADVANTAGE_CUDA = bool(CUDA_HOME or ROCM_HOME)
-TRAINER_STATE_VERSION = 2
+TRAINER_STATE_VERSION = 3
 HIDDEN_DASHBOARD_METRICS = {
     "comfort_score",
     "driving_direction_score",
@@ -336,6 +336,15 @@ class PPOTrainer:
         self.uncompiled_policy.load_state_dict(clean_policy_state_dict(state["policy_state_dict"]))
         self.optimizer.load_state_dict(state["optimizer_state_dict"])
         self.scheduler.load_state_dict(state["scheduler_state_dict"])
+        if self.safety_updater is not None:
+            safety_state = state.get("safety_critic")
+            if safety_state is None:
+                raise ValueError(f"{path} has no safety critic state")
+            base_policy(self.safety_critic).load_state_dict(safety_state["state_dict"])
+            self.safety_updater.optimizer.load_state_dict(safety_state["optimizer_state_dict"])
+            self.safety_updater.fifo.rollouts = deque(
+                safety_state["fifo_rollouts"], maxlen=self.safety_updater.fifo.rollout_capacity
+            )
         self.epoch = state["epoch"]
         self.global_step = state["global_step"]
         self.last_log_step = self.global_step
@@ -819,6 +828,12 @@ class PPOTrainer:
             "ema_max": self.ema_max,
             "rng_state": capture_rng_state(),
         }
+        if self.safety_updater is not None:
+            state["safety_critic"] = {
+                "state_dict": base_policy(self.safety_critic).state_dict(),
+                "optimizer_state_dict": self.safety_updater.optimizer.state_dict(),
+                "fifo_rollouts": list(self.safety_updater.fifo.rollouts),
+            }
         state_path = os.path.join(path, "trainer_state.pt")
         torch.save(state, state_path + ".tmp")
         os.rename(state_path + ".tmp", state_path)

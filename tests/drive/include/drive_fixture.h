@@ -19,6 +19,7 @@ static inline void allocate(Drive *env) {
     env->observations = (float *) calloc(env->active_agent_count * max_obs, sizeof(float));
     env->actions = (float *) calloc(env->active_agent_count * 2, sizeof(float));
     env->rewards = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_costs = (float *) calloc(env->active_agent_count, sizeof(float));
     env->terminals = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
     env->truncations = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
     env->masks = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
@@ -28,6 +29,7 @@ static inline void free_allocated(Drive *env) {
     free(env->observations);
     free(env->actions);
     free(env->rewards);
+    free(env->safety_costs);
     free(env->terminals);
     free(env->truncations);
     free(env->masks);

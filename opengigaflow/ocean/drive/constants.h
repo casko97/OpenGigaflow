@@ -328,6 +328,9 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 
 // Time to collision
 #define DEFAULT_TTC 5.0f // when no vehicle ahead
+#define SAFETY_CLOSE_CONFLICT_TTC_SECONDS 1.5f
+#define SAFETY_CLOSE_CONFLICT_CLEARANCE_METERS 2.0f
+#define SAFETY_CLOSE_CONFLICT_REARM_TTC_SECONDS 3.0f
 
 // Distance to collision
 #define DTC_FRONT_CONE_COS_THRESHOLD -0.90f       // 308 degree cone centered on ego heading (+-154 deg)

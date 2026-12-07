@@ -64,14 +64,14 @@ def send_precheck(vecenv, actions):
 
 def reset(vecenv, seed=42):
     vecenv.async_reset(seed)
-    obs, _, _, _, infos, _, _ = vecenv.recv()
+    obs, _, _, _, infos, _, _, _ = vecenv.recv()
     return obs, infos
 
 
 def step(vecenv, actions):
     actions = np.asarray(actions)
     vecenv.send(actions)
-    obs, rewards, terminals, truncations, infos, _, _ = vecenv.recv()
+    obs, rewards, terminals, truncations, infos, _, _, _ = vecenv.recv()
     return obs, rewards, terminals, truncations, infos
 
 
@@ -107,6 +107,7 @@ class Serial:
             buf_i = dict(
                 observations=self.observations[ptr:end],
                 rewards=self.rewards[ptr:end],
+                safety_costs=self.safety_costs[ptr:end],
                 terminals=self.terminals[ptr:end],
                 truncations=self.truncations[ptr:end],
                 masks=self.masks[ptr:end],
@@ -148,6 +149,7 @@ class Serial:
         return (
             self.observations,
             self.rewards,
+            self.safety_costs,
             self.terminals,
             self.truncations,
             self.infos,
@@ -241,6 +243,7 @@ def _worker_process(
     buf = dict(
         observations=env_observations,
         rewards=np.ndarray(shape, dtype=np.float32, buffer=shm["rewards"])[worker_idx],
+        safety_costs=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_costs"])[worker_idx],
         terminals=np.ndarray(shape, dtype=bool, buffer=shm["terminals"])[worker_idx],
         truncations=np.ndarray(shape, dtype=bool, buffer=shm["truncateds"])[worker_idx],
         masks=np.ndarray(shape, dtype=bool, buffer=shm["masks"])[worker_idx],
@@ -328,6 +331,7 @@ class Multiprocessing:
             observations=process_context.RawArray(obs_ctype, num_agents * int(np.prod(obs_shape))),
             actions=process_context.RawArray(atn_ctype, num_agents * int(np.prod(atn_shape))),
             rewards=process_context.RawArray("f", num_agents),
+            safety_costs=process_context.RawArray("f", num_agents),
             terminals=process_context.RawArray("b", num_agents),
             truncateds=process_context.RawArray("b", num_agents),
             masks=process_context.RawArray("b", num_agents),
@@ -339,6 +343,7 @@ class Multiprocessing:
         self.buf = dict(
             observations=np.ndarray((*shape, *obs_shape), dtype=transport_dtype, buffer=self.shm["observations"]),
             rewards=np.ndarray(shape, dtype=np.float32, buffer=self.shm["rewards"]),
+            safety_costs=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_costs"]),
             terminals=np.ndarray(shape, dtype=bool, buffer=self.shm["terminals"]),
             truncations=np.ndarray(shape, dtype=bool, buffer=self.shm["truncateds"]),
             masks=np.ndarray(shape, dtype=bool, buffer=self.shm["masks"]),
@@ -428,6 +433,7 @@ class Multiprocessing:
         buf = self.buf
         observations = buf["observations"][self.batch_slice].reshape(self.obs_batch_shape)
         rewards = buf["rewards"][self.batch_slice].ravel()
+        safety_costs = buf["safety_costs"][self.batch_slice].ravel()
         terminals = buf["terminals"][self.batch_slice].ravel()
         truncations = buf["truncations"][self.batch_slice].ravel()
 
@@ -439,7 +445,7 @@ class Multiprocessing:
 
         agent_ids = self.agent_ids[self.batch_slice].ravel()
         masks = buf["masks"][self.batch_slice].ravel()
-        return observations, rewards, terminals, truncations, infos, agent_ids, masks
+        return observations, rewards, terminals, truncations, infos, agent_ids, masks, safety_costs
 
     def send(self, actions):
         actions = send_precheck(self, actions).reshape(self.atn_batch_shape)

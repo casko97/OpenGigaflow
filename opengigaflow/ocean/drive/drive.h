@@ -131,6 +131,7 @@ struct Drive {
     float *observations;
     float *actions;
     float *rewards;
+    float *safety_costs;
     unsigned char *terminals;
     unsigned char *truncations;
     unsigned char *masks;
@@ -442,6 +443,7 @@ static void reset_agent_state(Agent *agent) {
     agent->stopped = 0;
     agent->removed = 0;
     agent->first_collision_partner_idx = -1;
+    agent->close_conflict_active = 0;
     agent->stop_sign_target_idx = -1;
     agent->stop_sign_stop_completed = 0;
     agent->stop_sign_last_failed_idx = -1;
@@ -4263,6 +4265,35 @@ static void compute_metrics(Drive *env, int agent_idx, int log_idx) {
     }
 }
 
+static bool update_close_conflict_state(Agent *agent, float ttc_seconds, float clearance_meters) {
+    if (ttc_seconds <= SAFETY_CLOSE_CONFLICT_TTC_SECONDS
+        && clearance_meters <= SAFETY_CLOSE_CONFLICT_CLEARANCE_METERS) {
+        bool is_new_conflict = !agent->close_conflict_active;
+        agent->close_conflict_active = 1;
+        return is_new_conflict;
+    }
+    if (ttc_seconds > SAFETY_CLOSE_CONFLICT_REARM_TTC_SECONDS) {
+        agent->close_conflict_active = 0;
+    }
+    return false;
+}
+
+static void compute_safety_cost(Drive *env, int agent_idx, int rollout_idx) {
+    Agent *agent = &env->agents[agent_idx];
+    bool collision = agent->metrics_array[COLLISION_IDX] > 0.0f;
+    bool offroad = agent->metrics_array[OFFROAD_IDX] > 0.0f;
+    bool close_conflict = false;
+
+    if (!collision && !offroad) {
+        compute_agent_ttc(env, agent_idx);
+        float ttc_seconds = agent->metrics_array[TTC_IDX];
+        float clearance_meters = agent->metrics_array[DISTANCE_TO_COLLISION_IDX];
+        close_conflict = update_close_conflict_state(agent, ttc_seconds, clearance_meters);
+    }
+
+    env->safety_costs[rollout_idx] = (float) (collision || offroad || close_conflict);
+}
+
 static void compute_rewards(Drive *env, int i) {
     int agent_idx = env->active_agent_indices[i];
     Agent *agent = &env->agents[agent_idx];
@@ -4998,6 +5029,7 @@ static void restore_goal_reached_at_reset(Agent *agent, Log *agent_log) {
 }
 
 void c_reset(Drive *env) {
+    memset(env->safety_costs, 0, env->active_agent_count * sizeof(float));
     env->autoreset_pending = 0;
     env->episode_end_timestep = env->scenario_length;
     if (env->first_reset_pending) {
@@ -5096,6 +5128,7 @@ void c_reset(Drive *env) {
 
 void c_step(Drive *env) {
     memset(env->rewards, 0, env->active_agent_count * sizeof(float));
+    memset(env->safety_costs, 0, env->active_agent_count * sizeof(float));
     memset(env->terminals, 0, env->active_agent_count * sizeof(unsigned char));
     memset(env->truncations, 0, env->active_agent_count * sizeof(unsigned char));
     // eval scores a scenario once: the env holds after its episode so it is not replayed within the window
@@ -5150,6 +5183,7 @@ void c_step(Drive *env) {
             continue;
         }
         compute_metrics(env, agent_idx, i);
+        compute_safety_cost(env, agent_idx, i);
         compute_rewards(env, i);
     }
 

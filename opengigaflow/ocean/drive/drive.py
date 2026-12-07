@@ -494,6 +494,7 @@ class Drive(opengigaflow.VecEnv):
                 self.observations[agent_start:agent_end],
                 self.actions[agent_start:agent_end],
                 self.rewards[agent_start:agent_end],
+                self.safety_costs[agent_start:agent_end],
                 self.terminals[agent_start:agent_end],
                 self.truncations[agent_start:agent_end],
                 self.masks[agent_start:agent_end],
@@ -670,6 +671,7 @@ class Drive(opengigaflow.VecEnv):
     def step(self, actions):
         if self._eval_exhausted:
             self.rewards[:] = 0
+            self.safety_costs[:] = 0
             self.terminals[:] = 0
             self.truncations[:] = 0
             return (self.observations, self.rewards, self.terminals, self.truncations, [])
@@ -715,6 +717,7 @@ class Drive(opengigaflow.VecEnv):
         self.truncations[:] = self.eval_mode
         if not self.eval_mode:
             self.rewards[:] = 0
+            self.safety_costs[:] = 0
             self.terminals[:] = 0
         return (self.observations, self.rewards, self.terminals, self.truncations, info)
 

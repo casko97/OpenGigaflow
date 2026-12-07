@@ -12,11 +12,11 @@ static PyObject *my_get(Drive *env);
 static void my_reseed(Drive *env, uint64_t seed);
 
 // env_init's positional NumPy buffers, in argument order; the seed follows them
-#define ENV_BUFFER_COUNT 6
+#define ENV_BUFFER_COUNT 7
 
 static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
-    if (PyTuple_Size(args) != 7) {
-        PyErr_SetString(PyExc_TypeError, "Environment requires 7 positional arguments");
+    if (PyTuple_Size(args) != 8) {
+        PyErr_SetString(PyExc_TypeError, "Environment requires 8 positional arguments");
         return NULL;
     }
 
@@ -28,6 +28,7 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
         {"Observations", 0, 0},
         {"Actions", 0, 1},
         {"Rewards", 1, 0},
+        {"Safety costs", 1, 0},
         {"Terminals", 1, 0},
         {"Truncations", 1, 0},
         {"Masks", 0, 0},
@@ -89,9 +90,10 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     env->observations = buffer_data[0];
     env->actions = buffer_data[1];
     env->rewards = buffer_data[2];
-    env->terminals = buffer_data[3];
-    env->truncations = buffer_data[4];
-    env->masks = buffer_data[5];
+    env->safety_costs = buffer_data[3];
+    env->terminals = buffer_data[4];
+    env->truncations = buffer_data[5];
+    env->masks = buffer_data[6];
 
     int init_status = my_init(env, kwargs);
     Py_DECREF(kwargs);

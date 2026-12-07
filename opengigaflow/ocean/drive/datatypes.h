@@ -87,6 +87,7 @@ struct Agent {
     int stopped;                     // 0/1 -> freeze if set
     int removed;                     // 0/1 -> remove from sim if set
     int first_collision_partner_idx; // agent index of the first collision partner this episode, -1 if none
+    int close_conflict_active;       // 0/1 -> current severe TTC/clearance encounter has been charged
     int stop_sign_target_idx;        // traffic element being approached, -1 if none
     int stop_sign_stop_completed;    // 0/1 -> stood still inside the target's trigger box
     int stop_sign_last_failed_idx;   // element run without stopping, not re-targeted until 20 m away

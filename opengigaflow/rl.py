@@ -349,7 +349,7 @@ class PPOTrainer:
         full_rows = 0
         while full_rows < self.segments:
             profile("env", epoch)
-            o, r, d, t, info, env_id, mask = self.vecenv.recv()
+            o, r, d, t, info, env_id, mask, _safety_costs = self.vecenv.recv()
 
             profile("eval_misc", epoch)
             env_id = slice(env_id[0], env_id[-1] + 1)

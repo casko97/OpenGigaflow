@@ -45,6 +45,13 @@ class MinimalEnv(VecEnv):
         self.close_count += 1
 
 
+class SafetyCostEnv(MinimalEnv):
+    def step(self, actions):
+        result = super().step(actions)
+        self.safety_costs[:] = 1.0
+        return result
+
+
 class PreloadEnv(MinimalEnv):
     def __init__(self, buf=None, seed=0, config_only=False):
         self.preload_count = 0
@@ -97,6 +104,22 @@ def test_driver_env_is_released_but_stays_readable():
         vecenv.close()
     # close() must not close it a second time; on a native env that double frees.
     assert vecenv.driver_env.close_count == 1
+
+
+def test_recv_returns_safety_costs_aligned_with_the_step_batch():
+    vecenv = opengigaflow.vector.make(
+        SafetyCostEnv, backend="Multiprocessing", num_envs=2, num_workers=2, batch_size=2
+    )
+    try:
+        vecenv.async_reset(seed=1)
+        *_, reset_costs = vecenv.recv()
+        np.testing.assert_array_equal(reset_costs, np.zeros(2, dtype=np.float32))
+
+        vecenv.send(np.zeros(vecenv.action_space.shape, dtype=np.float32))
+        *_, step_costs = vecenv.recv()
+        np.testing.assert_array_equal(step_costs, np.ones(2, dtype=np.float32))
+    finally:
+        vecenv.close()
 
 
 def test_preloaded_resources_are_inherited_when_default_is_forkserver():

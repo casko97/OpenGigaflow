@@ -954,6 +954,8 @@ class SafetyRolloutFIFO:
         flat_observations = observations.reshape(-1, *observations.shape[2:])
         flat_returns = safety_returns.reshape(-1)
         valid_indices = torch.nonzero(masks.reshape(-1), as_tuple=False).flatten()
+        if valid_indices.numel() == 0:
+            return
         valid_observations = flat_observations[valid_indices].detach().to(device="cpu")
         valid_returns = flat_returns[valid_indices].detach().to(device="cpu", dtype=torch.float32)
         self.rollouts.append(
@@ -1007,6 +1009,50 @@ class SafetyRolloutFIFO:
         returns = torch.cat([tensor for tensor in (positive_returns, uniform_returns) if tensor is not None])
         permutation = torch.randperm(batch_size)
         return observations[permutation].to(device), returns[permutation].to(device), positive_count
+
+
+class SafetyCriticUpdater:
+    """Optimize only a standalone safety critic from the critic-only FIFO."""
+
+    def __init__(self, critic, optimizer, fifo, minibatch_size, update_epochs, positive_fraction, max_grad_norm):
+        self.critic = critic
+        self.optimizer = optimizer
+        self.fifo = fifo
+        self.minibatch_size = minibatch_size
+        self.update_epochs = update_epochs
+        self.positive_fraction = positive_fraction
+        self.max_grad_norm = max_grad_norm
+
+    def update(self, observations, safety_returns, masks):
+        self.fifo.append(observations, safety_returns, masks)
+        valid_count = masks.sum().item()
+        if valid_count == 0:
+            return {"safety_critic_updates": 0, "safety_critic_fifo_rows": self.fifo.row_count}
+
+        device = next(self.critic.parameters()).device
+        updates_per_epoch = math.ceil(valid_count / self.minibatch_size)
+        total_updates = updates_per_epoch * self.update_epochs
+        loss_sum = 0.0
+        positive_rows_sum = 0
+        for _ in range(total_updates):
+            batch_observations, batch_returns, positive_rows = self.fifo.sample(
+                self.minibatch_size, self.positive_fraction, device
+            )
+            predictions = self.critic(batch_observations.float()).flatten()
+            loss = torch.nn.functional.huber_loss(predictions, batch_returns)
+            self.optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.max_grad_norm)
+            self.optimizer.step()
+            loss_sum += loss.detach().item()
+            positive_rows_sum += positive_rows
+
+        return {
+            "safety_critic_loss": loss_sum / total_updates,
+            "safety_critic_updates": total_updates,
+            "safety_critic_fifo_rows": self.fifo.row_count,
+            "safety_critic_positive_rows": positive_rows_sum / total_updates,
+        }
 
 
 def abbreviate(num):

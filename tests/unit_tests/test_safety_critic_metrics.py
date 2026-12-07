@@ -1,0 +1,56 @@
+import numpy as np
+
+from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import analyze_trace, future_safety_labels
+
+
+def test_future_safety_labels_do_not_cross_episode_boundaries():
+    labels = future_safety_labels(
+        safety_costs=np.array([0.0, 0.0, 1.0, 0.0]),
+        agent_ids=np.array([0, 0, 0, 0]),
+        step_indices=np.array([0, 1, 2, 3]),
+        terminals=np.array([False, True, False, False]),
+        truncations=np.zeros(4, dtype=bool),
+        horizon_steps=2,
+    )
+
+    assert labels.tolist() == [False, False, True, False]
+
+
+def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.1, 0.9, 0.2, 0.8]),
+            "safety_cost": np.array([0.0, 1.0, 0.0, 1.0]),
+            "agent_id": np.zeros(4, dtype=np.int32),
+            "step_index": np.arange(4),
+            "terminal": np.array([False, False, False, True]),
+            "truncation": np.zeros(4, dtype=bool),
+        },
+        dt_seconds=1.0,
+        horizon_seconds=1.0,
+        alert_rate=0.5,
+    )
+
+    assert report["horizon_steps"] == 1
+    assert report["positive_rate"] == 0.5
+    assert report["auroc"] == 1.0
+    assert report["average_precision"] == 1.0
+    assert report["alert_precision"] == 1.0
+    assert report["alert_recall"] == 1.0
+
+
+def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.1, 0.2]),
+            "safety_cost": np.zeros(2),
+            "agent_id": np.zeros(2, dtype=np.int32),
+            "step_index": np.arange(2),
+            "terminal": np.array([False, True]),
+            "truncation": np.zeros(2, dtype=bool),
+        },
+        dt_seconds=1.0,
+    )
+
+    assert report["auroc"] is None
+    assert report["average_precision"] is None

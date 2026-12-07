@@ -239,6 +239,70 @@ class DriveBackbone(nn.Module):
         return counts
 
 
+class SafetyCritic(nn.Module):
+    """Standalone observation-to-safety-cost value model.
+
+    This model intentionally owns its encoder, backbone, and head. It can be
+    trained and evaluated on fixed-policy rollouts without sharing parameters
+    or gradients with the driving actor or task critic.
+    """
+
+    def __init__(
+        self,
+        env,
+        ego_input_size: int,
+        partner_input_size: int,
+        lane_input_size: int,
+        boundary_input_size: int,
+        traffic_control_input_size: int,
+        context_input_size: int,
+        backbone_hidden_size: int,
+        backbone_num_layers: int,
+        critic_hidden_size: int,
+        critic_num_layers: int,
+        encoder_activation: str,
+        encoder_layer_norm: bool,
+        backbone_activation: str,
+        backbone_layer_norm: bool,
+        critic_head_layer_norm: bool = False,
+        fp32_heads: bool = False,
+        fused_slot_encoder: bool = False,
+    ):
+        super().__init__()
+        self.risk_backbone = DriveBackbone(
+            env=env,
+            ego_input_size=ego_input_size,
+            partner_input_size=partner_input_size,
+            lane_input_size=lane_input_size,
+            boundary_input_size=boundary_input_size,
+            traffic_control_input_size=traffic_control_input_size,
+            context_input_size=context_input_size,
+            backbone_hidden_size=backbone_hidden_size,
+            backbone_num_layers=backbone_num_layers,
+            encoder_activation=encoder_activation,
+            encoder_layer_norm=encoder_layer_norm,
+            backbone_activation=backbone_activation,
+            backbone_layer_norm=backbone_layer_norm,
+            fused_slot_encoder=fused_slot_encoder,
+        )
+        self.risk_head = build_mlp_head(
+            self.risk_backbone.out_dim,
+            critic_hidden_size,
+            critic_num_layers,
+            critic_head_layer_norm,
+            1,
+            1,
+        )
+        self.fp32_heads = fp32_heads
+
+    def forward(self, observations):
+        risk_hidden = self.risk_backbone(observations)
+        if self.fp32_heads:
+            with torch.autocast(device_type=risk_hidden.device.type, enabled=False):
+                return self.risk_head(risk_hidden.float())
+        return self.risk_head(risk_hidden)
+
+
 class Drive(nn.Module):
     def __init__(
         self,

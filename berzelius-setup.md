@@ -16,6 +16,10 @@
 7. Install cuda bindings: `pip install cuda-bindings`
 8. Test run on one gpu (from interactive sesson): `SLURM_SUBMIT_DIR="$PWD" bash scripts/berzelius/one-gpu-test.sh`
 
+## Train
+
+`RUN_NAME=baseline sbatch -A <account> scripts/berzelius/full-training.sh`
+
 ## Profiling
 
 ### One gpu: 

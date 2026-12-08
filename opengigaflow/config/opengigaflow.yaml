@@ -259,7 +259,7 @@ policy:
   fused_slot_encoder: true
   action_type: discrete
 safety:
-  # Trains a standalone observation-to-safety-cost critic; it never changes the PPO actor or task critic.
+  # Trains a standalone observation-to-discounted-active-hazard critic; it never changes the PPO actor or task critic.
   enabled: false
   rollout_capacity: 8
   positive_fraction: 0.5

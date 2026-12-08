@@ -12,8 +12,9 @@
 # Submit from the checkout root:
 #   sbatch scripts/berzelius/safety-critic-smoke.sh
 #
-# This is an online safety-critic smoke test. PPO remains stock PPO: the
-# standalone critic consumes safety costs but never affects actor/task updates.
+# This is an online active-hazard critic smoke test. PPO remains stock PPO:
+# the standalone critic learns persistent simulator hazards but never affects
+# actor/task updates.
 set -eo pipefail
 
 cd "${SLURM_SUBMIT_DIR}"
@@ -32,7 +33,7 @@ export NUMEXPR_NUM_THREADS=1
 run_dir="experiments/safety_critic_smoke_${SLURM_JOB_ID}"
 mkdir -p "$run_dir"
 
-python setup.py build_ext --inplace --force
+bash scripts/slurm/build_ext_if_changed.sh "$PWD"
 
 torchrun --standalone --nnodes=1 --nproc-per-node=1 \
     -m opengigaflow.rl train \

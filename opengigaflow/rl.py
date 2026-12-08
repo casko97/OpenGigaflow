@@ -219,7 +219,7 @@ class PPOTrainer:
         self.logprobs = torch.zeros(segments, horizon, device=device)
         self.rewards = torch.zeros(segments, horizon, device=device)
         self.safety_active_hazards = torch.zeros(segments, horizon, device=device)
-        self.safety_scaled_hazards = torch.zeros(segments, horizon, device=device)
+        self.safety_target_costs = torch.zeros(segments, horizon, device=device)
         self.safety_values = torch.zeros(segments, horizon, device=device)
         self.terminals = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
         self.masks = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
@@ -397,6 +397,7 @@ class PPOTrainer:
             o_device = torch.as_tensor(o).to(device=device, dtype=self.observations.dtype, non_blocking=True).float()
             r = torch.as_tensor(r).to(device)
             safety_active_hazards = torch.as_tensor(self.vecenv.safety_active_hazards).to(device)
+            safety_target_costs = safety_active_hazards
             d = torch.as_tensor(d).to(device)
             t = torch.as_tensor(t).to(device)
             m = torch.as_tensor(mask).to(device)
@@ -425,11 +426,16 @@ class PPOTrainer:
                 self.actions[batch_rows, l] = action
                 self.logprobs[batch_rows, l] = logprob.float()
                 # Truncated envs expose the pre-reset state here, so V(o) is the bootstrap value (unclipped).
-                trunc_mask = ((t > 0) & (d == 0)).float() if config["use_value_bootstrapping"] else None
-                if trunc_mask is not None:
-                    r = r + trunc_mask * config["gamma"] * value.flatten().float()
+                if config["use_value_bootstrapping"]:
+                    trunc_mask = (t > 0) & (d == 0)
+                    r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
+                    if safety_value is not None:
+                        safety_target_costs = safety_target_costs + (
+                            trunc_mask.to(safety_target_costs.dtype) * config["gamma"] * safety_value
+                        )
                 self.rewards[batch_rows, l] = r
                 self.safety_active_hazards[batch_rows, l] = safety_active_hazards
+                self.safety_target_costs[batch_rows, l] = safety_target_costs
                 if safety_value is not None:
                     # (1 - gamma_c) scaling keeps Q_c in [0, 1]: a discounted fraction of time in hazard
                     scaled_hazards = (1.0 - self.safety_gamma) * safety_active_hazards
@@ -488,18 +494,10 @@ class PPOTrainer:
         losses = defaultdict(float)
         if self.safety_updater is not None:
             safety_returns = compute_safety_returns(
-                self.safety_values,
-                self.safety_scaled_hazards,
-                self.terminals,
-                self.masks,
-                self.safety_gamma,
-                self.safety_gae_lambda,
-            )
-            hazard_labels = future_hazard_labels(
-                self.safety_active_hazards, self.terminals, self.masks, self.safety_horizon_steps
+                self.safety_values, self.safety_target_costs, self.terminals, self.masks, config["gamma"]
             )
             losses.update(
-                self.safety_updater.update(self.observations, self.actions, safety_returns, hazard_labels, self.masks)
+                self.safety_updater.update(self.observations, safety_returns, self.safety_active_hazards, self.masks)
             )
         self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch)
 
@@ -993,40 +991,103 @@ def compute_puff_advantage(values, rewards, terminals, gamma, gae_lambda):
     return advantages.to(device)
 
 
-def safety_critic_sidecar_path(model_path):
-    """Weights-only safety critic saved next to the policy checkpoint it was trained with."""
-    return os.path.join(os.path.dirname(model_path), SAFETY_CRITIC_SIDECAR_PREFIX + os.path.basename(model_path))
+def compute_safety_returns(safety_values, safety_active_hazards, terminals, masks, gamma):
+    """Discounted active-hazard targets for the standalone safety critic.
 
-
-def remove_stale_safety_critic_sidecars(directory, model_pattern, current_model_path):
-    current_sidecar_path = safety_critic_sidecar_path(current_model_path)
-    for sidecar_path in glob.glob(os.path.join(directory, SAFETY_CRITIC_SIDECAR_PREFIX + model_pattern)):
-        if sidecar_path != current_sidecar_path:
-            os.remove(sidecar_path)
-
-
-def safety_discount(dt_seconds, horizon_seconds):
-    return math.exp(-dt_seconds / horizon_seconds)
-
-
-def compute_safety_returns(safety_values, scaled_hazards, terminals, masks, gamma, gae_lambda):
-    """Lambda-return targets for Q_c(o_t, a_t); masked rows end the sequence and get a zero target."""
+    Masked rows terminate the target sequence, matching reward GAE. Callers
+    provide any truncation bootstrap in ``safety_active_hazards`` before this
+    function. The active signal is one throughout an ongoing hazard, so this
+    scalar target remains high both before and during that hazard.
+    """
     effective_terminals = (terminals | ~masks).float()
-    safety_advantages = compute_puff_advantage(safety_values, scaled_hazards, effective_terminals, gamma, gae_lambda)
+    safety_advantages = compute_puff_advantage(
+        safety_values, safety_active_hazards, effective_terminals, gamma, 1.0
+    )
     return (safety_advantages + safety_values).masked_fill(~masks, 0.0)
 
 
-def future_hazard_labels(active_hazards, terminals, masks, horizon_steps):
-    """Rows whose next horizon_steps rows hold a hazard, without crossing an episode end or a masked row."""
-    segment_count, horizon = active_hazards.shape
-    no_hazard_steps = horizon + 1
-    steps_to_hazard = torch.full_like(active_hazards, no_hazard_steps)
-    ends_sequence = terminals | ~masks
-    for row in range(horizon - 2, -1, -1):
-        next_row = row + 1
-        continued = torch.where(ends_sequence[:, next_row], no_hazard_steps, steps_to_hazard[:, next_row] + 1)
-        steps_to_hazard[:, row] = torch.where(active_hazards[:, next_row] > 0.0, 1.0, continued)
-    return (steps_to_hazard <= horizon_steps) & masks
+class SafetyRolloutFIFO:
+    """CPU-resident, critic-only rollout history with safety-balanced sampling."""
+
+    def __init__(self, rollout_capacity):
+        if rollout_capacity <= 0:
+            raise ValueError(f"rollout_capacity must be positive, got {rollout_capacity}")
+        self.rollout_capacity = rollout_capacity
+        self.rollouts = deque(maxlen=rollout_capacity)
+
+    @property
+    def rollout_count(self):
+        return len(self.rollouts)
+
+    @property
+    def row_count(self):
+        return sum(rollout["returns"].numel() for rollout in self.rollouts)
+
+    @property
+    def positive_row_count(self):
+        return sum(rollout["positive_indices"].numel() for rollout in self.rollouts)
+
+    def append(self, observations, safety_returns, active_hazards, masks):
+        flat_observations = observations.reshape(-1, *observations.shape[2:])
+        flat_returns = safety_returns.reshape(-1)
+        flat_active_hazards = active_hazards.reshape(-1)
+        valid_indices = torch.nonzero(masks.reshape(-1), as_tuple=False).flatten()
+        if valid_indices.numel() == 0:
+            return
+        valid_observations = flat_observations[valid_indices].detach().to(device="cpu")
+        valid_returns = flat_returns[valid_indices].detach().to(device="cpu", dtype=torch.float32)
+        valid_active_hazards = flat_active_hazards[valid_indices].detach().to(device="cpu", dtype=torch.bool)
+        self.rollouts.append(
+            {
+                "observations": valid_observations,
+                "returns": valid_returns,
+                "positive_indices": torch.nonzero(valid_active_hazards, as_tuple=False).flatten(),
+            }
+        )
+
+    def _sample_rows(self, count, positive_only):
+        counts = [
+            rollout["positive_indices"].numel() if positive_only else rollout["returns"].numel()
+            for rollout in self.rollouts
+        ]
+        total_count = sum(counts)
+        if count == 0:
+            return None, None
+        if total_count == 0:
+            raise ValueError("cannot sample positive safety rows from an all-safe FIFO")
+
+        selected = torch.randint(total_count, (count,))
+        cumulative = 0
+        observation_chunks = []
+        return_chunks = []
+        for rollout, rollout_count in zip(self.rollouts, counts, strict=True):
+            next_cumulative = cumulative + rollout_count
+            selected_here = selected[(selected >= cumulative) & (selected < next_cumulative)] - cumulative
+            cumulative = next_cumulative
+            if selected_here.numel() == 0:
+                continue
+            row_indices = rollout["positive_indices"][selected_here] if positive_only else selected_here
+            observation_chunks.append(rollout["observations"][row_indices])
+            return_chunks.append(rollout["returns"][row_indices])
+        return torch.cat(observation_chunks), torch.cat(return_chunks)
+
+    def sample(self, batch_size, positive_fraction, device):
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        if not 0.0 <= positive_fraction <= 1.0:
+            raise ValueError(f"positive_fraction must be in [0, 1], got {positive_fraction}")
+        if self.row_count == 0:
+            raise ValueError("cannot sample an empty safety FIFO")
+
+        requested_positive = int(round(batch_size * positive_fraction))
+        positive_count = requested_positive if self.positive_row_count else 0
+        uniform_count = batch_size - positive_count
+        positive_observations, positive_returns = self._sample_rows(positive_count, positive_only=True)
+        uniform_observations, uniform_returns = self._sample_rows(uniform_count, positive_only=False)
+        observations = torch.cat([tensor for tensor in (positive_observations, uniform_observations) if tensor is not None])
+        returns = torch.cat([tensor for tensor in (positive_returns, uniform_returns) if tensor is not None])
+        permutation = torch.randperm(batch_size)
+        return observations[permutation].to(device), returns[permutation].to(device), positive_count
 
 
 class SafetyCriticUpdater:
@@ -1038,23 +1099,10 @@ class SafetyCriticUpdater:
         self.minibatch_size = minibatch_size
         self.update_epochs = update_epochs
         self.max_grad_norm = max_grad_norm
-        self.generator = generator
-        self.amp_context = amp_context
 
-    def _trim_to_global_minimum(self, valid_indices):
-        if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
-            return valid_indices
-        # DDP averages gradients on every backward pass, so every rank must run the same number of minibatches
-        valid_count = torch.tensor([valid_indices.numel()], device=valid_indices.device)
-        torch.distributed.all_reduce(valid_count, op=torch.distributed.ReduceOp.MIN)
-        keep = torch.randperm(valid_indices.numel(), generator=self.generator)[: valid_count.item()]
-        return valid_indices[keep.to(valid_indices.device)]
-
-    def update(self, observations, actions, safety_returns, hazard_labels, masks):
-        flat_masks = masks.reshape(-1)
-        valid_indices = self._trim_to_global_minimum(torch.nonzero(flat_masks, as_tuple=False).flatten())
-        valid_count = valid_indices.numel()
-        stats = {"safety_critic_updates": 0, "safety_critic_valid_rows": valid_count}
+    def update(self, observations, safety_returns, active_hazards, masks):
+        self.fifo.append(observations, safety_returns, active_hazards, masks)
+        valid_count = masks.sum().item()
         if valid_count == 0:
             return stats
 

@@ -30,21 +30,12 @@ def _rollout():
     observations = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
     actions = torch.tensor([[0, 1, 1, 0]], dtype=torch.int32)
     returns = torch.tensor([[0.0, 1.0, 0.0, 1.0]])
-    labels = torch.tensor([[False, True, False, False]])
-    masks = torch.tensor([[True, True, True, False]])
-    return observations, actions, returns, labels, masks
+    active_hazards = torch.tensor([[False, True, False, True]])
+    masks = torch.ones((1, 4), dtype=torch.bool)
+    safety_weight_before = safety_critic.weight.detach().clone()
 
+    stats = updater.update(observations, returns, active_hazards, masks)
 
-def test_updater_trains_only_the_taken_action_on_valid_rows():
-    torch.manual_seed(0)
-    critic = PerActionCostCritic(action_count=3)
-    task_critic = torch.nn.Linear(1, 1)
-    task_weight_before = task_critic.weight.detach().clone()
-    untaken_weight_before = critic.linear.weight[2].detach().clone()
-
-    stats = _updater(critic).update(*_rollout())
-
-    assert stats["safety_critic_valid_rows"] == 3
     assert stats["safety_critic_updates"] == 4
     assert stats["safety_critic_positive_rows"] == 1
     assert stats["safety_critic_positive_fraction"] == 1 / 3
@@ -74,6 +65,11 @@ def test_updater_skips_rollouts_without_valid_rows():
     critic = PerActionCostCritic(action_count=2)
     observations, actions, returns, labels, _ = _rollout()
 
-    stats = _updater(critic).update(observations, actions, returns, labels, torch.zeros((1, 4), dtype=torch.bool))
+    stats = updater.update(
+        torch.zeros((1, 2, 1)),
+        torch.zeros((1, 2)),
+        torch.zeros((1, 2), dtype=torch.bool),
+        torch.zeros((1, 2), dtype=torch.bool),
+    )
 
     assert stats == {"safety_critic_updates": 0, "safety_critic_valid_rows": 0}

@@ -1,7 +1,11 @@
 import numpy as np
 import pytest
 
-from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import analyze_trace, future_safety_labels
+from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import (
+    analyze_trace,
+    future_safety_labels,
+    ttc_dtc_hazard_entry_alerts,
+)
 
 
 def test_future_safety_labels_do_not_cross_episode_boundaries():
@@ -26,7 +30,7 @@ def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
             "step_index": np.arange(4),
             "terminal": np.array([False, False, False, True]),
             "truncation": np.zeros(4, dtype=bool),
-            "ttc_seconds": np.array([3.0, 1.0, 3.0, 1.0]),
+            "ttc_seconds": np.array([4.0, 1.0, 4.0, 1.0]),
             "clearance_meters": np.array([3.0, 1.0, 3.0, 1.0]),
         },
         dt_seconds=1.0,
@@ -84,3 +88,16 @@ def test_analyze_trace_reports_warning_lead_time_before_new_safety_events():
     assert report["warned_event_count"] == 2
     assert report["event_warning_recall"] == 1.0
     assert report["mean_warning_lead_seconds"] == pytest.approx(0.15)
+
+
+def test_ttc_dtc_rule_alerts_on_hazard_entry_and_rearms_after_safe_ttc():
+    alerts = ttc_dtc_hazard_entry_alerts(
+        ttc_seconds=np.array([4.0, 1.0, 1.0, 2.0, 4.0, 1.0]),
+        clearance_meters=np.ones(6),
+        agent_ids=np.zeros(6, dtype=np.int32),
+        step_indices=np.arange(6),
+        terminals=np.zeros(6, dtype=bool),
+        truncations=np.zeros(6, dtype=bool),
+    )
+
+    assert alerts.tolist() == [False, True, False, False, False, True]

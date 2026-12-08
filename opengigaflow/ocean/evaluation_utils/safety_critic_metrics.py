@@ -135,6 +135,26 @@ def alert_metrics(labels, alert_mask):
     }
 
 
+def ttc_dtc_hazard_entry_alerts(ttc_seconds, clearance_meters, agent_ids, step_indices, terminals, truncations):
+    """Mirror the simulator's one-alert-per-close-conflict TTC/DTC state machine."""
+    alerts = np.zeros(len(ttc_seconds), dtype=np.bool_)
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        conflict_active = False
+        for row in agent_rows:
+            hazardous = ttc_seconds[row] <= 1.5 and clearance_meters[row] <= 2.0
+            if hazardous and not conflict_active:
+                alerts[row] = True
+            if hazardous:
+                conflict_active = True
+            elif ttc_seconds[row] > 3.0:
+                conflict_active = False
+            if terminals[row] or truncations[row]:
+                conflict_active = False
+    return alerts
+
+
 def _measure_episode_warnings(safety_costs, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
     if len(episode_rows) == 0:
         return 0
@@ -189,9 +209,13 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         alert_mask,
         horizon_steps,
     )
-    rule_alert_mask = np.logical_and(
-        np.asarray(trace["ttc_seconds"]) <= 1.5,
-        np.asarray(trace["clearance_meters"]) <= 2.0,
+    rule_alert_mask = ttc_dtc_hazard_entry_alerts(
+        np.asarray(trace["ttc_seconds"]),
+        np.asarray(trace["clearance_meters"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
     )
     rule_event_metrics = event_warning_metrics(
         np.asarray(trace["safety_cost"]),
@@ -218,6 +242,7 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
             else None
         ),
         "ttc_dtc_rule": {
+            "alert_definition": "hazard_entry",
             **alert_metrics(labels, rule_alert_mask),
             **rule_event_metrics,
             "mean_warning_lead_seconds": (

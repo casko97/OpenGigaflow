@@ -40,6 +40,14 @@ def test_load_safety_critic_restores_the_standalone_sidecar(tmp_path, monkeypatc
     (run_dir / "config.yaml").write_text("safety: {}\n")
     torch.save({"safety_critic": {"state_dict": {"bias": torch.tensor(2.5)}}}, run_dir / "trainer_state.pt")
     monkeypatch.setattr(rl.drive_torch, "SafetyCritic", TinySafetyCritic)
+    torch_load = torch.load
+    load_locations = []
+
+    def record_load_location(*args, **kwargs):
+        load_locations.append(kwargs["map_location"])
+        return torch_load(*args, **kwargs)
+
+    monkeypatch.setattr(rl.torch, "load", record_load_location)
 
     critic = rl.load_safety_critic(_safety_load_args(model_path), SimpleNamespace(driver_env="driver-env"))
 
@@ -47,6 +55,7 @@ def test_load_safety_critic_restores_the_standalone_sidecar(tmp_path, monkeypatc
     assert critic.environment == "driver-env"
     assert critic.kwargs == {"backbone_hidden_size": 16}
     assert critic.bias.item() == 2.5
+    assert load_locations == ["cpu"]
 
 
 def test_load_safety_critic_is_absent_for_policy_only_checkpoint(tmp_path):
@@ -88,6 +97,8 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         step_index=7,
         terminals=torch.tensor([False, True]).numpy(),
         truncations=torch.tensor([False, False]).numpy(),
+        ttc_seconds=torch.tensor([3.0, 1.0]).numpy(),
+        clearance_meters=torch.tensor([4.0, 1.0]).numpy(),
     )
     trace_path = tmp_path / "safety_critic_trace.npz"
 
@@ -99,3 +110,5 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         assert trace_file["agent_id"].tolist() == [3, 4]
         assert trace_file["step_index"].tolist() == [7, 7]
         assert trace_file["terminal"].tolist() == [False, True]
+        assert trace_file["ttc_seconds"].tolist() == [3.0, 1.0]
+        assert trace_file["clearance_meters"].tolist() == [4.0, 1.0]

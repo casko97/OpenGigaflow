@@ -132,6 +132,8 @@ struct Drive {
     float *actions;
     float *rewards;
     float *safety_costs;
+    float *safety_ttc_seconds;
+    float *safety_clearance_meters;
     unsigned char *terminals;
     unsigned char *truncations;
     unsigned char *masks;
@@ -4291,6 +4293,8 @@ static void compute_safety_cost(Drive *env, int agent_idx, int rollout_idx) {
         close_conflict = update_close_conflict_state(agent, ttc_seconds, clearance_meters);
     }
 
+    env->safety_ttc_seconds[rollout_idx] = agent->metrics_array[TTC_IDX];
+    env->safety_clearance_meters[rollout_idx] = agent->metrics_array[DISTANCE_TO_COLLISION_IDX];
     env->safety_costs[rollout_idx] = (float) (collision || offroad || close_conflict);
 }
 
@@ -5030,6 +5034,10 @@ static void restore_goal_reached_at_reset(Agent *agent, Log *agent_log) {
 
 void c_reset(Drive *env) {
     memset(env->safety_costs, 0, env->active_agent_count * sizeof(float));
+    for (int i = 0; i < env->active_agent_count; i++) {
+        env->safety_ttc_seconds[i] = DEFAULT_TTC;
+        env->safety_clearance_meters[i] = DEFAULT_DTC;
+    }
     env->autoreset_pending = 0;
     env->episode_end_timestep = env->scenario_length;
     if (env->first_reset_pending) {

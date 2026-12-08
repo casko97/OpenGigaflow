@@ -1841,14 +1841,18 @@ class SafetyCriticTrace:
         self.step_indices = []
         self.terminals = []
         self.truncations = []
+        self.ttc_seconds = []
+        self.clearance_meters = []
 
-    def append(self, predictions, costs, agent_ids, step_index, terminals, truncations):
+    def append(self, predictions, costs, agent_ids, step_index, terminals, truncations, ttc_seconds, clearance_meters):
         self.predictions.append(predictions.astype(np.float32, copy=True))
         self.costs.append(costs.astype(np.float32, copy=True))
         self.agent_ids.append(agent_ids.astype(np.int32, copy=True))
         self.step_indices.append(np.full(len(agent_ids), step_index, dtype=np.int32))
         self.terminals.append(terminals.astype(np.bool_, copy=True))
         self.truncations.append(truncations.astype(np.bool_, copy=True))
+        self.ttc_seconds.append(ttc_seconds.astype(np.float32, copy=True))
+        self.clearance_meters.append(clearance_meters.astype(np.float32, copy=True))
 
     def save(self, path):
         np.savez_compressed(
@@ -1859,6 +1863,8 @@ class SafetyCriticTrace:
             step_index=np.concatenate(self.step_indices),
             terminal=np.concatenate(self.terminals),
             truncation=np.concatenate(self.truncations),
+            ttc_seconds=np.concatenate(self.ttc_seconds),
+            clearance_meters=np.concatenate(self.clearance_meters),
         )
 
 
@@ -1975,6 +1981,8 @@ def _run_eval_rollout(
         episode_summaries = []
         scenario_progress = tqdm(total=expected_episodes, desc=desc, unit="scenario")
         for step_index in range(total_steps):
+            ttc_seconds = vecenv.safety_ttc_seconds.copy()
+            clearance_meters = vecenv.safety_clearance_meters.copy()
             with torch.no_grad(), eval_amp_context:
                 environment_obs_tensor = torch.as_tensor(obs, device=device)
                 if padding_agent_count:
@@ -2022,6 +2030,8 @@ def _run_eval_rollout(
                     step_index,
                     terminals,
                     truncations,
+                    ttc_seconds,
+                    clearance_meters,
                 )
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]
@@ -2237,7 +2247,8 @@ def load_safety_critic(args, vecenv):
         raise opengigaflow.APIUsageError(f"Safety critic state not found: {trainer_state_path}")
 
     device = torch_device(args["train"]["device"])
-    trainer_state = torch.load(trainer_state_path, map_location=device, weights_only=False)
+    # The sidecar includes optimizer and FIFO tensors; evaluation needs only the critic weights.
+    trainer_state = torch.load(trainer_state_path, map_location="cpu", weights_only=False)
     safety_state = trainer_state.get("safety_critic")
     if not isinstance(safety_state, dict) or "state_dict" not in safety_state:
         raise opengigaflow.APIUsageError(f"Safety critic state missing from: {trainer_state_path}")

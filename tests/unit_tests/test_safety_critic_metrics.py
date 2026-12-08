@@ -26,6 +26,8 @@ def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
             "step_index": np.arange(4),
             "terminal": np.array([False, False, False, True]),
             "truncation": np.zeros(4, dtype=bool),
+            "ttc_seconds": np.array([3.0, 1.0, 3.0, 1.0]),
+            "clearance_meters": np.array([3.0, 1.0, 3.0, 1.0]),
         },
         dt_seconds=1.0,
         horizon_seconds=1.0,
@@ -38,6 +40,8 @@ def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
     assert report["average_precision"] == 1.0
     assert report["alert_precision"] == 1.0
     assert report["alert_recall"] == 1.0
+    assert report["ttc_dtc_rule"]["alert_precision"] == 1.0
+    assert report["ttc_dtc_rule"]["alert_recall"] == 1.0
 
 
 def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics():
@@ -49,6 +53,8 @@ def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics(
             "step_index": np.arange(2),
             "terminal": np.array([False, True]),
             "truncation": np.zeros(2, dtype=bool),
+            "ttc_seconds": np.full(2, 3.0),
+            "clearance_meters": np.full(2, 3.0),
         },
         dt_seconds=1.0,
     )
@@ -66,6 +72,8 @@ def test_analyze_trace_reports_warning_lead_time_before_new_safety_events():
             "step_index": np.arange(5),
             "terminal": np.array([False, False, False, False, True]),
             "truncation": np.zeros(5, dtype=bool),
+            "ttc_seconds": np.array([3.0, 3.0, 1.0, 3.0, 1.0]),
+            "clearance_meters": np.array([3.0, 3.0, 1.0, 3.0, 1.0]),
         },
         dt_seconds=0.1,
         horizon_seconds=0.2,

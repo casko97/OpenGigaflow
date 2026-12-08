@@ -123,6 +123,18 @@ def event_warning_metrics(safety_costs, agent_ids, step_indices, terminals, trun
     }
 
 
+def alert_metrics(labels, alert_mask):
+    alert_count = int(alert_mask.sum())
+    positive_count = int(labels.sum())
+    alerted_positives = int(labels[alert_mask].sum())
+    return {
+        "alert_count": alert_count,
+        "alert_rate": alert_count / len(labels),
+        "alert_precision": alerted_positives / alert_count if alert_count else None,
+        "alert_recall": alerted_positives / positive_count if positive_count else None,
+    }
+
+
 def _measure_episode_warnings(safety_costs, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
     if len(episode_rows) == 0:
         return 0
@@ -141,7 +153,16 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         raise ValueError("dt_seconds must be positive")
     if horizon_seconds <= 0.0:
         raise ValueError("horizon_seconds must be positive")
-    required_keys = ("prediction", "safety_cost", "agent_id", "step_index", "terminal", "truncation")
+    required_keys = (
+        "prediction",
+        "safety_cost",
+        "agent_id",
+        "step_index",
+        "terminal",
+        "truncation",
+        "ttc_seconds",
+        "clearance_meters",
+    )
     missing_keys = [key for key in required_keys if key not in trace]
     if missing_keys:
         raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
@@ -168,6 +189,19 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         alert_mask,
         horizon_steps,
     )
+    rule_alert_mask = np.logical_and(
+        np.asarray(trace["ttc_seconds"]) <= 1.5,
+        np.asarray(trace["clearance_meters"]) <= 2.0,
+    )
+    rule_event_metrics = event_warning_metrics(
+        np.asarray(trace["safety_cost"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        rule_alert_mask,
+        horizon_steps,
+    )
     return {
         "horizon_seconds": horizon_seconds,
         "horizon_steps": horizon_steps,
@@ -183,4 +217,18 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
             if event_metrics["median_warning_lead_steps"] is not None
             else None
         ),
+        "ttc_dtc_rule": {
+            **alert_metrics(labels, rule_alert_mask),
+            **rule_event_metrics,
+            "mean_warning_lead_seconds": (
+                rule_event_metrics["mean_warning_lead_steps"] * dt_seconds
+                if rule_event_metrics["mean_warning_lead_steps"] is not None
+                else None
+            ),
+            "median_warning_lead_seconds": (
+                rule_event_metrics["median_warning_lead_steps"] * dt_seconds
+                if rule_event_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        },
     }

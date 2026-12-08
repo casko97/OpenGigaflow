@@ -17,7 +17,9 @@
 # This evaluates a safety-enabled checkpoint without changing its actions, then
 # analyzes the trace written by evaluation. Override NUM_SCENARIOS,
 # SCENARIO_LENGTH, or ALERT_RATE for a larger diagnostic run. Set
-# RISK_THRESHOLD to apply a previously calibrated fixed critic threshold.
+# CALIBRATION_SCENARIOS to fit a checkpoint-specific threshold on the first
+# scenes and test it on the remainder. Set RISK_THRESHOLD only to apply a
+# previously calibrated threshold to an independent held-out trace.
 set -eo pipefail
 
 cd "${SLURM_SUBMIT_DIR}"
@@ -36,6 +38,7 @@ eval_workers=${EVAL_WORKERS:-2}
 dt_seconds=${DT_SECONDS:-0.0667}
 alert_rate=${ALERT_RATE:-0.05}
 risk_threshold=${RISK_THRESHOLD:-}
+calibration_scenarios=${CALIBRATION_SCENARIOS:-}
 output_subdir="safety_critic_${SLURM_JOB_ID}"
 output_dir_name="safety_critic_eval"
 trace_path="${run_dir}/${output_dir_name}/selfplay_fast/${output_subdir}/safety_critic_trace.npz"
@@ -47,6 +50,18 @@ trace_path="${run_dir}/${output_dir_name}/selfplay_fast/${output_subdir}/safety_
 [[ "$eval_workers" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_WORKERS must be a positive integer" >&2; exit 2; }
 if [[ -n "$risk_threshold" && ! "$risk_threshold" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
     echo "RISK_THRESHOLD must be a non-negative decimal" >&2
+    exit 2
+fi
+if [[ -n "$calibration_scenarios" && ! "$calibration_scenarios" =~ ^[1-9][0-9]*$ ]]; then
+    echo "CALIBRATION_SCENARIOS must be a positive integer" >&2
+    exit 2
+fi
+if [[ -n "$calibration_scenarios" && "$calibration_scenarios" -ge "$num_scenarios" ]]; then
+    echo "CALIBRATION_SCENARIOS must be smaller than NUM_SCENARIOS" >&2
+    exit 2
+fi
+if [[ -n "$risk_threshold" && -n "$calibration_scenarios" ]]; then
+    echo "RISK_THRESHOLD and CALIBRATION_SCENARIOS cannot be combined" >&2
     exit 2
 fi
 
@@ -72,5 +87,13 @@ python -m opengigaflow.rl eval selfplay_fast \
 analysis_args=(--dt-seconds="$dt_seconds" --alert-rate="$alert_rate")
 if [[ -n "$risk_threshold" ]]; then
     analysis_args+=(--risk-threshold="$risk_threshold")
+fi
+if [[ -n "$calibration_scenarios" ]]; then
+    analysis_args+=(
+        --calibration-scenarios="$calibration_scenarios"
+        --scenario-length-steps="$scenario_length"
+        --agents-per-worker="$eval_agents"
+        --workers="$eval_workers"
+    )
 fi
 python scripts/eval/analyze_safety_critic_trace.py "$trace_path" "${analysis_args[@]}"

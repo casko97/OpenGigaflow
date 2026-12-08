@@ -498,6 +498,7 @@ class Drive(opengigaflow.VecEnv):
                 self.safety_ttc_seconds[agent_start:agent_end],
                 self.safety_clearance_meters[agent_start:agent_end],
                 self.safety_close_conflicts[agent_start:agent_end],
+                self.safety_active_hazards[agent_start:agent_end],
                 self.terminals[agent_start:agent_end],
                 self.truncations[agent_start:agent_end],
                 self.masks[agent_start:agent_end],
@@ -675,6 +676,7 @@ class Drive(opengigaflow.VecEnv):
         if self._eval_exhausted:
             self.rewards[:] = 0
             self.safety_costs[:] = 0
+            self.safety_active_hazards[:] = 0
             self.terminals[:] = 0
             self.truncations[:] = 0
             return (self.observations, self.rewards, self.terminals, self.truncations, [])

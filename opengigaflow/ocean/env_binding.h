@@ -12,7 +12,7 @@ static PyObject *my_get(Drive *env);
 static void my_reseed(Drive *env, uint64_t seed);
 
 // env_init's positional NumPy buffers, in argument order; the seed follows them
-#define ENV_BUFFER_COUNT 10
+#define ENV_BUFFER_COUNT 11
 
 static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     if (PyTuple_Size(args) != ENV_BUFFER_COUNT + 1) {
@@ -32,6 +32,7 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
         {"Safety TTC seconds", 1, 0},
         {"Safety clearance meters", 1, 0},
         {"Safety close conflicts", 1, 0},
+        {"Safety active hazards", 1, 0},
         {"Terminals", 1, 0},
         {"Truncations", 1, 0},
         {"Masks", 0, 0},
@@ -97,9 +98,10 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     env->safety_ttc_seconds = buffer_data[4];
     env->safety_clearance_meters = buffer_data[5];
     env->safety_close_conflicts = buffer_data[6];
-    env->terminals = buffer_data[7];
-    env->truncations = buffer_data[8];
-    env->masks = buffer_data[9];
+    env->safety_active_hazards = buffer_data[7];
+    env->terminals = buffer_data[8];
+    env->truncations = buffer_data[9];
+    env->masks = buffer_data[10];
 
     int init_status = my_init(env, kwargs);
     Py_DECREF(kwargs);

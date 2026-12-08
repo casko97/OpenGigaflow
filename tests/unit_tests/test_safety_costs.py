@@ -54,6 +54,7 @@ def test_collision_writes_binary_safety_cost_without_changing_reward_contract():
         _, rewards, _, _, _ = env.step(np.zeros((2, 2), dtype=np.float32))
 
         np.testing.assert_array_equal(env.safety_costs, np.ones(2, dtype=np.float32))
+        np.testing.assert_array_equal(env.safety_active_hazards, np.ones(2, dtype=np.float32))
         assert np.all(rewards < 0.0)
     finally:
         env.close()
@@ -76,6 +77,30 @@ def test_offroad_writes_binary_safety_cost():
         env.step(np.zeros((2, 2), dtype=np.float32))
 
         assert env.safety_costs[0] == 1.0
+        assert env.safety_active_hazards[0] == 1.0
         assert env.safety_costs[1] in (0.0, 1.0)
+    finally:
+        env.close()
+
+
+def test_reset_clears_active_hazards_from_the_prior_episode():
+    env = _env()
+    try:
+        env.reset(seed=13)
+        states = env.get_global_agent_state()
+        _set_states(
+            env,
+            [0],
+            [states["x"][0] + 1_000_000.0],
+            [states["y"][0] + 1_000_000.0],
+            [states["z"][0]],
+            [states["heading"][0]],
+        )
+
+        env.step(np.zeros((2, 2), dtype=np.float32))
+        assert env.safety_active_hazards[0] == 1.0
+
+        env.reset(seed=13)
+        np.testing.assert_array_equal(env.safety_active_hazards, np.zeros(2, dtype=np.float32))
     finally:
         env.close()

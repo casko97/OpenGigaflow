@@ -111,6 +111,7 @@ class Serial:
                 safety_ttc_seconds=self.safety_ttc_seconds[ptr:end],
                 safety_clearance_meters=self.safety_clearance_meters[ptr:end],
                 safety_close_conflicts=self.safety_close_conflicts[ptr:end],
+                safety_active_hazards=self.safety_active_hazards[ptr:end],
                 terminals=self.terminals[ptr:end],
                 truncations=self.truncations[ptr:end],
                 masks=self.masks[ptr:end],
@@ -252,6 +253,7 @@ def _worker_process(
                 shape, dtype=np.float32, buffer=shm["safety_clearance_meters"]
             )[worker_idx],
         safety_close_conflicts=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_close_conflicts"])[worker_idx],
+        safety_active_hazards=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_active_hazards"])[worker_idx],
         terminals=np.ndarray(shape, dtype=bool, buffer=shm["terminals"])[worker_idx],
         truncations=np.ndarray(shape, dtype=bool, buffer=shm["truncateds"])[worker_idx],
         masks=np.ndarray(shape, dtype=bool, buffer=shm["masks"])[worker_idx],
@@ -343,6 +345,7 @@ class Multiprocessing:
             safety_ttc_seconds=process_context.RawArray("f", num_agents),
             safety_clearance_meters=process_context.RawArray("f", num_agents),
             safety_close_conflicts=process_context.RawArray("f", num_agents),
+            safety_active_hazards=process_context.RawArray("f", num_agents),
             terminals=process_context.RawArray("b", num_agents),
             truncateds=process_context.RawArray("b", num_agents),
             masks=process_context.RawArray("b", num_agents),
@@ -360,6 +363,7 @@ class Multiprocessing:
                 shape, dtype=np.float32, buffer=self.shm["safety_clearance_meters"]
             ),
             safety_close_conflicts=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_close_conflicts"]),
+            safety_active_hazards=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_active_hazards"]),
             terminals=np.ndarray(shape, dtype=bool, buffer=self.shm["terminals"]),
             truncations=np.ndarray(shape, dtype=bool, buffer=self.shm["truncateds"]),
             masks=np.ndarray(shape, dtype=bool, buffer=self.shm["masks"]),
@@ -453,6 +457,7 @@ class Multiprocessing:
         self.safety_ttc_seconds = buf["safety_ttc_seconds"][self.batch_slice].ravel()
         self.safety_clearance_meters = buf["safety_clearance_meters"][self.batch_slice].ravel()
         self.safety_close_conflicts = buf["safety_close_conflicts"][self.batch_slice].ravel()
+        self.safety_active_hazards = buf["safety_active_hazards"][self.batch_slice].ravel()
         terminals = buf["terminals"][self.batch_slice].ravel()
         truncations = buf["truncations"][self.batch_slice].ravel()
 

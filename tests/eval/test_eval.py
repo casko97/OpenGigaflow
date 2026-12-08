@@ -397,8 +397,10 @@ def test_benchmark_evaluation_writes_safety_critic_trace(tmp_path, monkeypatch):
     with np.load(trace_path) as trace:
         assert len(trace["prediction"]) > 0
         assert len(trace["prediction"]) == len(trace["safety_cost"])
+        assert len(trace["prediction"]) == len(trace["active_hazard"])
         assert np.isfinite(trace["prediction"]).all()
         assert np.isin(trace["safety_cost"], [0.0, 1.0]).all()
+        assert np.isin(trace["active_hazard"], [0.0, 1.0]).all()
 
 
 @pytest.mark.parametrize("saved_yellow_remaining", [None, False, True], ids=["absent", "off", "on"])

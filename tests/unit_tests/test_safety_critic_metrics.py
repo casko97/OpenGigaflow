@@ -7,6 +7,7 @@ from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import (
     ttc_dtc_hazard_entry_alerts,
     ttc_dtc_event_alignment,
     warning_metrics_for_events,
+    post_event_detection_metrics,
 )
 
 
@@ -188,3 +189,48 @@ def test_analyze_trace_reports_close_conflict_warning_recall_across_horizons():
     by_horizon = report["critic_for_close_conflict_entries_by_horizon_seconds"]
     assert by_horizon["1.0"]["event_warning_recall"] == 0.0
     assert by_horizon["2.0"]["event_warning_recall"] == 1.0
+
+
+def test_post_event_detection_metrics_exclude_alerts_before_the_event():
+    metrics = post_event_detection_metrics(
+        event_mask=np.array([False, False, True, False, False]),
+        agent_ids=np.zeros(5, dtype=np.int32),
+        step_indices=np.arange(5),
+        terminals=np.array([False, False, False, False, True]),
+        truncations=np.zeros(5, dtype=bool),
+        alert_mask=np.array([True, False, False, True, False]),
+        horizon_steps=1,
+    )
+
+    assert metrics["event_count"] == 1
+    assert metrics["detected_event_count"] == 1
+    assert metrics["post_event_detection_recall"] == 1.0
+    assert metrics["mean_detection_delay_steps"] == 1.0
+
+
+def test_analyze_trace_reports_alert_coverage_while_hazards_are_active():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.9, 0.8, 0.2, 0.1]),
+            "safety_cost": np.array([0.0, 1.0, 0.0, 0.0]),
+            "active_hazard": np.array([0.0, 1.0, 1.0, 0.0]),
+            "agent_id": np.zeros(4, dtype=np.int32),
+            "step_index": np.arange(4),
+            "terminal": np.array([False, False, False, True]),
+            "truncation": np.zeros(4, dtype=bool),
+            "ttc_seconds": np.full(4, 4.0),
+            "clearance_meters": np.ones(4),
+            "close_conflict": np.array([0.0, 1.0, 0.0, 0.0]),
+        },
+        dt_seconds=1.0,
+        alert_rate=0.5,
+    )
+
+    active_hazard = report["active_hazard"]
+    assert active_hazard["current_alert_coverage"] == {
+        "alert_count": 2,
+        "alert_rate": 0.5,
+        "alert_precision": 0.5,
+        "alert_recall": 0.5,
+    }
+    assert active_hazard["future_hazard_ranking"]["positive_rate"] == 0.75

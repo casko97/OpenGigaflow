@@ -151,6 +151,43 @@ def warning_metrics_for_events(event_mask, agent_ids, step_indices, terminals, t
     }
 
 
+def post_event_detection_metrics(event_mask, agent_ids, step_indices, terminals, truncations, alert_mask, horizon_steps):
+    """Measure alerts strictly after explicit events, within the same agent episode."""
+    event_count = 0
+    detection_delays_steps = []
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        episode_start = 0
+        for row_idx, row in enumerate(agent_rows):
+            if not (terminals[row] or truncations[row]):
+                continue
+            event_count += _measure_post_event_detections(
+                event_mask, agent_rows[episode_start : row_idx + 1], alert_mask, horizon_steps, detection_delays_steps
+            )
+            episode_start = row_idx + 1
+        event_count += _measure_post_event_detections(
+            event_mask, agent_rows[episode_start:], alert_mask, horizon_steps, detection_delays_steps
+        )
+    detected_event_count = len(detection_delays_steps)
+    return {
+        "event_count": event_count,
+        "detected_event_count": detected_event_count,
+        "post_event_detection_recall": detected_event_count / event_count if event_count else None,
+        "mean_detection_delay_steps": float(np.mean(detection_delays_steps)) if detection_delays_steps else None,
+        "median_detection_delay_steps": float(np.median(detection_delays_steps)) if detection_delays_steps else None,
+    }
+
+
+def _measure_post_event_detections(event_mask, episode_rows, alert_mask, horizon_steps, detection_delays_steps):
+    event_indices = np.flatnonzero(event_mask[episode_rows])
+    for event_idx in event_indices:
+        detection_indices = np.flatnonzero(alert_mask[episode_rows[event_idx + 1 : event_idx + horizon_steps + 1]])
+        if len(detection_indices):
+            detection_delays_steps.append(detection_indices[0] + 1)
+    return len(event_indices)
+
+
 def _measure_explicit_event_warnings(event_mask, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
     event_indices = np.flatnonzero(event_mask[episode_rows])
     for event_idx in event_indices:
@@ -319,6 +356,7 @@ def analyze_trace(
     )
     close_conflict_event_mask = np.asarray(trace["close_conflict"]) > 0.0
     critic_close_conflict_by_horizon = {}
+    critic_close_conflict_post_event_by_horizon = {}
     for warning_horizon_seconds in warning_horizons_seconds:
         warning_horizon_steps = math.ceil(warning_horizon_seconds / dt_seconds)
         warning_metrics = warning_metrics_for_events(
@@ -341,6 +379,29 @@ def analyze_trace(
             "median_warning_lead_seconds": (
                 warning_metrics["median_warning_lead_steps"] * dt_seconds
                 if warning_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        }
+        detection_metrics = post_event_detection_metrics(
+            close_conflict_event_mask,
+            np.asarray(trace["agent_id"]),
+            np.asarray(trace["step_index"]),
+            np.asarray(trace["terminal"]),
+            np.asarray(trace["truncation"]),
+            alert_mask,
+            warning_horizon_steps,
+        )
+        critic_close_conflict_post_event_by_horizon[str(warning_horizon_seconds)] = {
+            **detection_metrics,
+            "horizon_steps": warning_horizon_steps,
+            "mean_detection_delay_seconds": (
+                detection_metrics["mean_detection_delay_steps"] * dt_seconds
+                if detection_metrics["mean_detection_delay_steps"] is not None
+                else None
+            ),
+            "median_detection_delay_seconds": (
+                detection_metrics["median_detection_delay_steps"] * dt_seconds
+                if detection_metrics["median_detection_delay_steps"] is not None
                 else None
             ),
         }
@@ -388,7 +449,7 @@ def analyze_trace(
         np.asarray(trace["terminal"]),
         np.asarray(trace["truncation"]),
     )
-    return {
+    report = {
         "horizon_seconds": horizon_seconds,
         "horizon_steps": horizon_steps,
         **binary_ranking_metrics(predictions, labels, alert_rate),
@@ -446,5 +507,24 @@ def analyze_trace(
             ),
         },
         "critic_for_close_conflict_entries_by_horizon_seconds": critic_close_conflict_by_horizon,
+        "critic_after_close_conflict_entries_by_horizon_seconds": critic_close_conflict_post_event_by_horizon,
         "critic_for_ttc_dtc_entries_by_horizon_seconds": critic_ttc_dtc_by_horizon,
     }
+    if "active_hazard" not in trace:
+        return report
+
+    active_hazard_mask = np.asarray(trace["active_hazard"]) > 0.0
+    active_hazard_labels = future_safety_labels(
+        active_hazard_mask,
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        horizon_steps,
+    )
+    report["active_hazard"] = {
+        "definition": "simulator active collision, offroad, or close-conflict hazard",
+        "current_alert_coverage": alert_metrics(active_hazard_mask, alert_mask),
+        "future_hazard_ranking": binary_ranking_metrics(predictions, active_hazard_labels, alert_rate),
+    }
+    return report

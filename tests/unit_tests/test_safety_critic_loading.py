@@ -100,6 +100,7 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         ttc_seconds=torch.tensor([3.0, 1.0]).numpy(),
         clearance_meters=torch.tensor([4.0, 1.0]).numpy(),
         close_conflicts=torch.tensor([0.0, 1.0]).numpy(),
+        active_hazards=torch.tensor([0.0, 1.0]).numpy(),
     )
     trace_path = tmp_path / "safety_critic_trace.npz"
 
@@ -114,3 +115,4 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         assert trace_file["ttc_seconds"].tolist() == [3.0, 1.0]
         assert trace_file["clearance_meters"].tolist() == [4.0, 1.0]
         assert trace_file["close_conflict"].tolist() == [0.0, 1.0]
+        assert trace_file["active_hazard"].tolist() == [0.0, 1.0]

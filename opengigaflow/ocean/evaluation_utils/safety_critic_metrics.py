@@ -155,6 +155,47 @@ def ttc_dtc_hazard_entry_alerts(ttc_seconds, clearance_meters, agent_ids, step_i
     return alerts
 
 
+def ttc_dtc_event_alignment(safety_costs, ttc_seconds, clearance_meters, agent_ids, step_indices, terminals, truncations):
+    """Report TTC/DTC condition timing around each new safety-cost event."""
+    hazardous = np.logical_and(ttc_seconds <= 1.5, clearance_meters <= 2.0)
+    event_count = previous_count = current_count = next_count = 0
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        episode_start = 0
+        for row_idx, row in enumerate(agent_rows):
+            if not (terminals[row] or truncations[row]):
+                continue
+            counts = _event_alignment_episode(safety_costs, hazardous, agent_rows[episode_start : row_idx + 1])
+            event_count += counts[0]
+            previous_count += counts[1]
+            current_count += counts[2]
+            next_count += counts[3]
+            episode_start = row_idx + 1
+        counts = _event_alignment_episode(safety_costs, hazardous, agent_rows[episode_start:])
+        event_count += counts[0]
+        previous_count += counts[1]
+        current_count += counts[2]
+        next_count += counts[3]
+    return {
+        "event_count": event_count,
+        "previous_observation_hazard_fraction": previous_count / event_count if event_count else None,
+        "current_observation_hazard_fraction": current_count / event_count if event_count else None,
+        "following_observation_hazard_fraction": next_count / event_count if event_count else None,
+    }
+
+
+def _event_alignment_episode(safety_costs, hazardous, episode_rows):
+    positive_costs = safety_costs[episode_rows] > 0.0
+    event_indices = np.flatnonzero(np.logical_and(positive_costs, np.r_[True, ~positive_costs[:-1]]))
+    previous_count = int(sum(hazardous[episode_rows[event_idx - 1]] for event_idx in event_indices if event_idx > 0))
+    current_count = int(sum(hazardous[episode_rows[event_idx]] for event_idx in event_indices))
+    next_count = int(sum(
+        hazardous[episode_rows[event_idx + 1]] for event_idx in event_indices if event_idx + 1 < len(episode_rows)
+    ))
+    return len(event_indices), previous_count, current_count, next_count
+
+
 def _measure_episode_warnings(safety_costs, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
     if len(episode_rows) == 0:
         return 0
@@ -226,6 +267,15 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         rule_alert_mask,
         horizon_steps,
     )
+    rule_alignment = ttc_dtc_event_alignment(
+        np.asarray(trace["safety_cost"]),
+        np.asarray(trace["ttc_seconds"]),
+        np.asarray(trace["clearance_meters"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+    )
     return {
         "horizon_seconds": horizon_seconds,
         "horizon_steps": horizon_steps,
@@ -245,6 +295,7 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
             "alert_definition": "hazard_entry",
             **alert_metrics(labels, rule_alert_mask),
             **rule_event_metrics,
+            "event_alignment": rule_alignment,
             "mean_warning_lead_seconds": (
                 rule_event_metrics["mean_warning_lead_steps"] * dt_seconds
                 if rule_event_metrics["mean_warning_lead_steps"] is not None

@@ -5,6 +5,7 @@ from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import (
     analyze_trace,
     future_safety_labels,
     ttc_dtc_hazard_entry_alerts,
+    ttc_dtc_event_alignment,
 )
 
 
@@ -101,3 +102,22 @@ def test_ttc_dtc_rule_alerts_on_hazard_entry_and_rearms_after_safe_ttc():
     )
 
     assert alerts.tolist() == [False, True, False, False, False, True]
+
+
+def test_ttc_dtc_event_alignment_reports_observation_timing_around_an_event():
+    alignment = ttc_dtc_event_alignment(
+        safety_costs=np.array([0.0, 0.0, 1.0, 0.0]),
+        ttc_seconds=np.array([4.0, 1.0, 4.0, 1.0]),
+        clearance_meters=np.ones(4),
+        agent_ids=np.zeros(4, dtype=np.int32),
+        step_indices=np.arange(4),
+        terminals=np.array([False, False, False, True]),
+        truncations=np.zeros(4, dtype=bool),
+    )
+
+    assert alignment == {
+        "event_count": 1,
+        "previous_observation_hazard_fraction": 1.0,
+        "current_observation_hazard_fraction": 0.0,
+        "following_observation_hazard_fraction": 1.0,
+    }

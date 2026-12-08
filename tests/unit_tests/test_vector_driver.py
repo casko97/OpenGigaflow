@@ -49,6 +49,7 @@ class SafetyCostEnv(MinimalEnv):
     def step(self, actions):
         result = super().step(actions)
         self.safety_costs[:] = 1.0
+        self.safety_active_hazards[:] = 1.0
         return result
 
 
@@ -115,10 +116,12 @@ def test_recv_returns_safety_costs_aligned_with_the_step_batch(backend):
         vecenv.async_reset(seed=1)
         *_, reset_costs = vecenv.recv()
         np.testing.assert_array_equal(reset_costs, np.zeros(2, dtype=np.float32))
+        np.testing.assert_array_equal(vecenv.safety_active_hazards, np.zeros(2, dtype=np.float32))
 
         vecenv.send(np.zeros(vecenv.action_space.shape, dtype=np.float32))
         *_, step_costs = vecenv.recv()
         np.testing.assert_array_equal(step_costs, np.ones(2, dtype=np.float32))
+        np.testing.assert_array_equal(vecenv.safety_active_hazards, np.ones(2, dtype=np.float32))
     finally:
         vecenv.close()
 

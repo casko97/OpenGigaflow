@@ -217,6 +217,7 @@ class PPOTrainer:
         self.logprobs = torch.zeros(segments, horizon, device=device)
         self.rewards = torch.zeros(segments, horizon, device=device)
         self.safety_costs = torch.zeros(segments, horizon, device=device)
+        self.safety_active_hazards = torch.zeros(segments, horizon, device=device)
         self.safety_values = torch.zeros(segments, horizon, device=device)
         self.terminals = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
         self.masks = torch.zeros(segments, horizon, device=device, dtype=torch.bool)
@@ -391,6 +392,7 @@ class PPOTrainer:
             o_device = torch.as_tensor(o).to(device=device, dtype=self.observations.dtype, non_blocking=True).float()
             r = torch.as_tensor(r).to(device)
             safety_costs = torch.as_tensor(safety_costs).to(device)
+            safety_active_hazards = torch.as_tensor(self.vecenv.safety_active_hazards).to(device)
             d = torch.as_tensor(d).to(device)
             t = torch.as_tensor(t).to(device)
             m = torch.as_tensor(mask).to(device)
@@ -424,6 +426,7 @@ class PPOTrainer:
                         safety_costs = safety_costs + trunc_mask.to(safety_costs.dtype) * config["gamma"] * safety_value
                 self.rewards[batch_rows, l] = r
                 self.safety_costs[batch_rows, l] = safety_costs
+                self.safety_active_hazards[batch_rows, l] = safety_active_hazards
                 if safety_value is not None:
                     self.safety_values[batch_rows, l] = safety_value
                 self.terminals[batch_rows, l] = done_mask.bool()

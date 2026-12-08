@@ -134,6 +134,7 @@ struct Drive {
     float *safety_costs;
     float *safety_ttc_seconds;
     float *safety_clearance_meters;
+    float *safety_close_conflicts;
     unsigned char *terminals;
     unsigned char *truncations;
     unsigned char *masks;
@@ -4295,6 +4296,7 @@ static void compute_safety_cost(Drive *env, int agent_idx, int rollout_idx) {
 
     env->safety_ttc_seconds[rollout_idx] = agent->metrics_array[TTC_IDX];
     env->safety_clearance_meters[rollout_idx] = agent->metrics_array[DISTANCE_TO_COLLISION_IDX];
+    env->safety_close_conflicts[rollout_idx] = (float) close_conflict;
     env->safety_costs[rollout_idx] = (float) (collision || offroad || close_conflict);
 }
 
@@ -5034,6 +5036,7 @@ static void restore_goal_reached_at_reset(Agent *agent, Log *agent_log) {
 
 void c_reset(Drive *env) {
     memset(env->safety_costs, 0, env->active_agent_count * sizeof(float));
+    memset(env->safety_close_conflicts, 0, env->active_agent_count * sizeof(float));
     for (int i = 0; i < env->active_agent_count; i++) {
         env->safety_ttc_seconds[i] = DEFAULT_TTC;
         env->safety_clearance_meters[i] = DEFAULT_DTC;
@@ -5137,6 +5140,7 @@ void c_reset(Drive *env) {
 void c_step(Drive *env) {
     memset(env->rewards, 0, env->active_agent_count * sizeof(float));
     memset(env->safety_costs, 0, env->active_agent_count * sizeof(float));
+    memset(env->safety_close_conflicts, 0, env->active_agent_count * sizeof(float));
     memset(env->terminals, 0, env->active_agent_count * sizeof(unsigned char));
     memset(env->truncations, 0, env->active_agent_count * sizeof(unsigned char));
     // eval scores a scenario once: the env holds after its episode so it is not replayed within the window

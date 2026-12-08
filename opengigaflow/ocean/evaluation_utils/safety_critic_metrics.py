@@ -263,6 +263,7 @@ def analyze_trace(
         "truncation",
         "ttc_seconds",
         "clearance_meters",
+        "close_conflict",
     )
     missing_keys = [key for key in required_keys if key not in trace]
     if missing_keys:
@@ -300,6 +301,15 @@ def analyze_trace(
     )
     critic_ttc_dtc_metrics = warning_metrics_for_events(
         rule_alert_mask,
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        alert_mask,
+        horizon_steps,
+    )
+    close_conflict_metrics = warning_metrics_for_events(
+        np.asarray(trace["close_conflict"]) > 0.0,
         np.asarray(trace["agent_id"]),
         np.asarray(trace["step_index"]),
         np.asarray(trace["terminal"]),
@@ -392,6 +402,19 @@ def analyze_trace(
             "median_warning_lead_seconds": (
                 critic_ttc_dtc_metrics["median_warning_lead_steps"] * dt_seconds
                 if critic_ttc_dtc_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        },
+        "critic_for_close_conflict_entries": {
+            **close_conflict_metrics,
+            "mean_warning_lead_seconds": (
+                close_conflict_metrics["mean_warning_lead_steps"] * dt_seconds
+                if close_conflict_metrics["mean_warning_lead_steps"] is not None
+                else None
+            ),
+            "median_warning_lead_seconds": (
+                close_conflict_metrics["median_warning_lead_steps"] * dt_seconds
+                if close_conflict_metrics["median_warning_lead_steps"] is not None
                 else None
             ),
         },

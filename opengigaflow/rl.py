@@ -1843,8 +1843,11 @@ class SafetyCriticTrace:
         self.truncations = []
         self.ttc_seconds = []
         self.clearance_meters = []
+        self.close_conflicts = []
 
-    def append(self, predictions, costs, agent_ids, step_index, terminals, truncations, ttc_seconds, clearance_meters):
+    def append(
+        self, predictions, costs, agent_ids, step_index, terminals, truncations, ttc_seconds, clearance_meters, close_conflicts
+    ):
         self.predictions.append(predictions.astype(np.float32, copy=True))
         self.costs.append(costs.astype(np.float32, copy=True))
         self.agent_ids.append(agent_ids.astype(np.int32, copy=True))
@@ -1853,6 +1856,7 @@ class SafetyCriticTrace:
         self.truncations.append(truncations.astype(np.bool_, copy=True))
         self.ttc_seconds.append(ttc_seconds.astype(np.float32, copy=True))
         self.clearance_meters.append(clearance_meters.astype(np.float32, copy=True))
+        self.close_conflicts.append(close_conflicts.astype(np.float32, copy=True))
 
     def save(self, path):
         np.savez_compressed(
@@ -1865,6 +1869,7 @@ class SafetyCriticTrace:
             truncation=np.concatenate(self.truncations),
             ttc_seconds=np.concatenate(self.ttc_seconds),
             clearance_meters=np.concatenate(self.clearance_meters),
+            close_conflict=np.concatenate(self.close_conflicts),
         )
 
 
@@ -2032,6 +2037,7 @@ def _run_eval_rollout(
                     truncations,
                     ttc_seconds,
                     clearance_meters,
+                    vecenv.safety_close_conflicts,
                 )
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]

@@ -497,6 +497,7 @@ class Drive(opengigaflow.VecEnv):
                 self.safety_costs[agent_start:agent_end],
                 self.safety_ttc_seconds[agent_start:agent_end],
                 self.safety_clearance_meters[agent_start:agent_end],
+                self.safety_close_conflicts[agent_start:agent_end],
                 self.terminals[agent_start:agent_end],
                 self.truncations[agent_start:agent_end],
                 self.masks[agent_start:agent_end],

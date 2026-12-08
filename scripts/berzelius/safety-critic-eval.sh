@@ -51,7 +51,7 @@ export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
 
-python setup.py build_ext --inplace --force
+bash scripts/slurm/build_ext_if_changed.sh "$PWD"
 
 python -m opengigaflow.rl eval selfplay_fast \
     "load_model_path=${model_path}" \

@@ -423,7 +423,9 @@ class PPOTrainer:
                     trunc_mask = (t > 0) & (d == 0)
                     r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
                     if safety_value is not None:
-                        safety_costs = safety_costs + trunc_mask.to(safety_costs.dtype) * config["gamma"] * safety_value
+                        safety_active_hazards = safety_active_hazards + (
+                            trunc_mask.to(safety_active_hazards.dtype) * config["gamma"] * safety_value
+                        )
                 self.rewards[batch_rows, l] = r
                 self.safety_costs[batch_rows, l] = safety_costs
                 self.safety_active_hazards[batch_rows, l] = safety_active_hazards
@@ -480,7 +482,7 @@ class PPOTrainer:
         losses = defaultdict(float)
         if self.safety_updater is not None:
             safety_returns = compute_safety_returns(
-                self.safety_values, self.safety_costs, self.terminals, self.masks, config["gamma"]
+                self.safety_values, self.safety_active_hazards, self.terminals, self.masks, config["gamma"]
             )
             losses.update(self.safety_updater.update(self.observations, safety_returns, self.masks))
         self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch)
@@ -965,14 +967,18 @@ def compute_puff_advantage(values, rewards, terminals, gamma, gae_lambda):
     return advantages.to(device)
 
 
-def compute_safety_returns(safety_values, safety_costs, terminals, masks, gamma):
-    """Discounted composite-cost targets for the standalone safety critic.
+def compute_safety_returns(safety_values, safety_active_hazards, terminals, masks, gamma):
+    """Discounted active-hazard targets for the standalone safety critic.
 
     Masked rows terminate the target sequence, matching reward GAE. Callers
-    provide any truncation bootstrap in ``safety_costs`` before this function.
+    provide any truncation bootstrap in ``safety_active_hazards`` before this
+    function. The active signal is one throughout an ongoing hazard, so this
+    scalar target remains high both before and during that hazard.
     """
     effective_terminals = (terminals | ~masks).float()
-    safety_advantages = compute_puff_advantage(safety_values, safety_costs, effective_terminals, gamma, 1.0)
+    safety_advantages = compute_puff_advantage(
+        safety_values, safety_active_hazards, effective_terminals, gamma, 1.0
+    )
     return (safety_advantages + safety_values).masked_fill(~masks, 0.0)
 
 

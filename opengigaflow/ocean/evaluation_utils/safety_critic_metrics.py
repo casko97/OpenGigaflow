@@ -123,6 +123,44 @@ def event_warning_metrics(safety_costs, agent_ids, step_indices, terminals, trun
     }
 
 
+def warning_metrics_for_events(event_mask, agent_ids, step_indices, terminals, truncations, alert_mask, horizon_steps):
+    """Measure prior alerts for an explicit event mask without crossing agent episodes."""
+    event_count = 0
+    warning_leads_steps = []
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        episode_start = 0
+        for row_idx, row in enumerate(agent_rows):
+            if not (terminals[row] or truncations[row]):
+                continue
+            event_count += _measure_explicit_event_warnings(
+                event_mask, agent_rows[episode_start : row_idx + 1], alert_mask, horizon_steps, warning_leads_steps
+            )
+            episode_start = row_idx + 1
+        event_count += _measure_explicit_event_warnings(
+            event_mask, agent_rows[episode_start:], alert_mask, horizon_steps, warning_leads_steps
+        )
+    warned_event_count = len(warning_leads_steps)
+    return {
+        "event_count": event_count,
+        "warned_event_count": warned_event_count,
+        "event_warning_recall": warned_event_count / event_count if event_count else None,
+        "mean_warning_lead_steps": float(np.mean(warning_leads_steps)) if warning_leads_steps else None,
+        "median_warning_lead_steps": float(np.median(warning_leads_steps)) if warning_leads_steps else None,
+    }
+
+
+def _measure_explicit_event_warnings(event_mask, episode_rows, alert_mask, horizon_steps, warning_leads_steps):
+    event_indices = np.flatnonzero(event_mask[episode_rows])
+    for event_idx in event_indices:
+        window_start = max(0, event_idx - horizon_steps)
+        alert_indices = np.flatnonzero(alert_mask[episode_rows[window_start:event_idx]])
+        if len(alert_indices):
+            warning_leads_steps.append(event_idx - (window_start + alert_indices[0]))
+    return len(event_indices)
+
+
 def alert_metrics(labels, alert_mask):
     alert_count = int(alert_mask.sum())
     positive_count = int(labels.sum())
@@ -209,7 +247,9 @@ def _measure_episode_warnings(safety_costs, episode_rows, alert_mask, horizon_st
     return len(event_indices)
 
 
-def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
+def analyze_trace(
+    trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05, warning_horizons_seconds=(0.5, 1.0, 1.5, 3.0, 5.0)
+):
     if dt_seconds <= 0.0:
         raise ValueError("dt_seconds must be positive")
     if horizon_seconds <= 0.0:
@@ -258,6 +298,41 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
         np.asarray(trace["terminal"]),
         np.asarray(trace["truncation"]),
     )
+    critic_ttc_dtc_metrics = warning_metrics_for_events(
+        rule_alert_mask,
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        alert_mask,
+        horizon_steps,
+    )
+    critic_ttc_dtc_by_horizon = {}
+    for warning_horizon_seconds in warning_horizons_seconds:
+        warning_horizon_steps = math.ceil(warning_horizon_seconds / dt_seconds)
+        warning_metrics = warning_metrics_for_events(
+            rule_alert_mask,
+            np.asarray(trace["agent_id"]),
+            np.asarray(trace["step_index"]),
+            np.asarray(trace["terminal"]),
+            np.asarray(trace["truncation"]),
+            alert_mask,
+            warning_horizon_steps,
+        )
+        critic_ttc_dtc_by_horizon[str(warning_horizon_seconds)] = {
+            **warning_metrics,
+            "horizon_steps": warning_horizon_steps,
+            "mean_warning_lead_seconds": (
+                warning_metrics["mean_warning_lead_steps"] * dt_seconds
+                if warning_metrics["mean_warning_lead_steps"] is not None
+                else None
+            ),
+            "median_warning_lead_seconds": (
+                warning_metrics["median_warning_lead_steps"] * dt_seconds
+                if warning_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        }
     rule_event_metrics = event_warning_metrics(
         np.asarray(trace["safety_cost"]),
         np.asarray(trace["agent_id"]),
@@ -307,4 +382,18 @@ def analyze_trace(trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05):
                 else None
             ),
         },
+        "critic_for_ttc_dtc_entries": {
+            **critic_ttc_dtc_metrics,
+            "mean_warning_lead_seconds": (
+                critic_ttc_dtc_metrics["mean_warning_lead_steps"] * dt_seconds
+                if critic_ttc_dtc_metrics["mean_warning_lead_steps"] is not None
+                else None
+            ),
+            "median_warning_lead_seconds": (
+                critic_ttc_dtc_metrics["median_warning_lead_steps"] * dt_seconds
+                if critic_ttc_dtc_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        },
+        "critic_for_ttc_dtc_entries_by_horizon_seconds": critic_ttc_dtc_by_horizon,
     }

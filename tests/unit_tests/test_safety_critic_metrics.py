@@ -6,6 +6,7 @@ from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import (
     future_safety_labels,
     ttc_dtc_hazard_entry_alerts,
     ttc_dtc_event_alignment,
+    warning_metrics_for_events,
 )
 
 
@@ -121,3 +122,42 @@ def test_ttc_dtc_event_alignment_reports_observation_timing_around_an_event():
         "current_observation_hazard_fraction": 0.0,
         "following_observation_hazard_fraction": 1.0,
     }
+
+
+def test_critic_warning_metrics_measure_alerts_before_ttc_dtc_entries():
+    metrics = warning_metrics_for_events(
+        event_mask=np.array([False, False, True, False, True]),
+        agent_ids=np.zeros(5, dtype=np.int32),
+        step_indices=np.arange(5),
+        terminals=np.array([False, False, False, False, True]),
+        truncations=np.zeros(5, dtype=bool),
+        alert_mask=np.array([True, False, False, True, False]),
+        horizon_steps=2,
+    )
+
+    assert metrics["event_count"] == 2
+    assert metrics["warned_event_count"] == 2
+    assert metrics["event_warning_recall"] == 1.0
+    assert metrics["mean_warning_lead_steps"] == pytest.approx(1.5)
+
+
+def test_analyze_trace_reports_critic_warning_recall_across_horizons():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.9, 0.1, 0.2, 0.8]),
+            "safety_cost": np.zeros(4),
+            "agent_id": np.zeros(4, dtype=np.int32),
+            "step_index": np.arange(4),
+            "terminal": np.array([False, False, False, True]),
+            "truncation": np.zeros(4, dtype=bool),
+            "ttc_seconds": np.array([4.0, 4.0, 1.0, 1.0]),
+            "clearance_meters": np.ones(4),
+        },
+        dt_seconds=1.0,
+        alert_rate=0.25,
+        warning_horizons_seconds=(1.0, 2.0),
+    )
+
+    by_horizon = report["critic_for_ttc_dtc_entries_by_horizon_seconds"]
+    assert by_horizon["1.0"]["event_warning_recall"] == 0.0
+    assert by_horizon["2.0"]["event_warning_recall"] == 1.0

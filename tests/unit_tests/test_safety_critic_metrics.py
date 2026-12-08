@@ -165,3 +165,26 @@ def test_analyze_trace_reports_critic_warning_recall_across_horizons():
     by_horizon = report["critic_for_ttc_dtc_entries_by_horizon_seconds"]
     assert by_horizon["1.0"]["event_warning_recall"] == 0.0
     assert by_horizon["2.0"]["event_warning_recall"] == 1.0
+
+
+def test_analyze_trace_reports_close_conflict_warning_recall_across_horizons():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.9, 0.1, 0.2, 0.8]),
+            "safety_cost": np.zeros(4),
+            "agent_id": np.zeros(4, dtype=np.int32),
+            "step_index": np.arange(4),
+            "terminal": np.array([False, False, False, True]),
+            "truncation": np.zeros(4, dtype=bool),
+            "ttc_seconds": np.full(4, 4.0),
+            "clearance_meters": np.ones(4),
+            "close_conflict": np.array([0.0, 0.0, 1.0, 0.0]),
+        },
+        dt_seconds=1.0,
+        alert_rate=0.25,
+        warning_horizons_seconds=(1.0, 2.0),
+    )
+
+    by_horizon = report["critic_for_close_conflict_entries_by_horizon_seconds"]
+    assert by_horizon["1.0"]["event_warning_recall"] == 0.0
+    assert by_horizon["2.0"]["event_warning_recall"] == 1.0

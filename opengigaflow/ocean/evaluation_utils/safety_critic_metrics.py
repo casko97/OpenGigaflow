@@ -317,6 +317,33 @@ def analyze_trace(
         alert_mask,
         horizon_steps,
     )
+    close_conflict_event_mask = np.asarray(trace["close_conflict"]) > 0.0
+    critic_close_conflict_by_horizon = {}
+    for warning_horizon_seconds in warning_horizons_seconds:
+        warning_horizon_steps = math.ceil(warning_horizon_seconds / dt_seconds)
+        warning_metrics = warning_metrics_for_events(
+            close_conflict_event_mask,
+            np.asarray(trace["agent_id"]),
+            np.asarray(trace["step_index"]),
+            np.asarray(trace["terminal"]),
+            np.asarray(trace["truncation"]),
+            alert_mask,
+            warning_horizon_steps,
+        )
+        critic_close_conflict_by_horizon[str(warning_horizon_seconds)] = {
+            **warning_metrics,
+            "horizon_steps": warning_horizon_steps,
+            "mean_warning_lead_seconds": (
+                warning_metrics["mean_warning_lead_steps"] * dt_seconds
+                if warning_metrics["mean_warning_lead_steps"] is not None
+                else None
+            ),
+            "median_warning_lead_seconds": (
+                warning_metrics["median_warning_lead_steps"] * dt_seconds
+                if warning_metrics["median_warning_lead_steps"] is not None
+                else None
+            ),
+        }
     critic_ttc_dtc_by_horizon = {}
     for warning_horizon_seconds in warning_horizons_seconds:
         warning_horizon_steps = math.ceil(warning_horizon_seconds / dt_seconds)
@@ -418,5 +445,6 @@ def analyze_trace(
                 else None
             ),
         },
+        "critic_for_close_conflict_entries_by_horizon_seconds": critic_close_conflict_by_horizon,
         "critic_for_ttc_dtc_entries_by_horizon_seconds": critic_ttc_dtc_by_horizon,
     }

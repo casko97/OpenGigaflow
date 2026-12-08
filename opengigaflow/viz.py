@@ -353,6 +353,17 @@ def render_interactive_replay_zlib(replay_path, filename):
         .heat-cap { grid-column:1 / -1; color:var(--muted); font-size:9.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
         #warn-row { display:none; flex-wrap:wrap; gap:6px; margin-top:10px; }
         .warn-chip { padding:3px 9px; border-radius:5px; background:var(--danger); color:#fff; font-size:10px; font-weight:700; letter-spacing:.08em; }
+        #infraction-log { position:absolute; top:14px; left:260px; width:300px; max-height:calc(100vh - 28px); padding:12px; display:none; overflow:hidden; }
+        #infraction-log h3 { margin-bottom:8px; }
+        .infraction-filters { display:flex; gap:6px; margin-bottom:8px; }
+        .infraction-filters select, .infraction-filters input { min-width:0; flex:1; }
+        #infraction-events { max-height:calc(100vh - 142px); overflow-y:auto; display:grid; gap:5px; }
+        .infraction-event { width:100%; display:grid; grid-template-columns:auto 1fr auto; gap:7px; align-items:center; padding:6px 7px; border:1px solid var(--border); border-left:4px solid var(--danger); border-radius:6px; background:var(--field); color:var(--text); text-align:left; cursor:pointer; }
+        .infraction-event:hover, .infraction-event.current { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, var(--field)); }
+        .infraction-event-step { color:var(--muted); font-family:var(--mono); font-size:10px; }
+        .infraction-event-agent { font-family:var(--mono); font-size:11px; font-weight:700; }
+        .infraction-event-name { color:var(--muted); font-size:10px; font-weight:700; letter-spacing:.04em; }
+        .infraction-empty { padding:8px 2px; color:var(--muted); font-size:11px; }
         .speed-block { display:flex; align-items:baseline; gap:6px; margin-top:8px; }
         .speed-num { font-family:var(--mono); font-size:32px; font-weight:600; font-variant-numeric:tabular-nums; letter-spacing:-.02em; }
         .speed-unit { color:var(--muted); font-size:11px; font-weight:600; letter-spacing:.06em; }
@@ -366,6 +377,11 @@ def render_interactive_replay_zlib(replay_path, filename):
         .toggle-header.is-collapsed span:last-child { transform:rotate(-90deg); }
         .toggle-body.is-collapsed { display:none; }
         #controls { position:absolute; left:50%; bottom:16px; transform:translateX(-50%); padding:9px 12px; display:flex; gap:12px; align-items:center; }
+        #timeline { position:relative; width:300px; height:24px; display:flex; align-items:center; }
+        #timeline input[type=range] { width:100%; }
+        #infraction-ticks { position:absolute; inset:2px 8px; pointer-events:none; }
+        .infraction-tick { position:absolute; bottom:0; width:6px; height:9px; transform:translateX(-50%); border:1px solid rgba(0,0,0,.55); border-radius:2px 2px 0 0; pointer-events:auto; cursor:pointer; }
+        .infraction-tick:hover, .infraction-tick.current { height:14px; outline:2px solid #fff; z-index:2; }
         #view-bar { position:absolute; right:14px; bottom:16px; padding:7px 10px; display:flex; gap:8px; align-items:center; font-size:11px; }
         #view-bar .zx { display:flex; gap:4px; align-items:center; color:var(--muted); }
         #view-bar input[type=range] { width:70px; accent-color:var(--accent); }
@@ -421,11 +437,16 @@ def render_interactive_replay_zlib(replay_path, filename):
             <button type="button" class="toggle-header" data-target="metrics-grid"><span>Metrics</span><span>&#9662;</span></button>
             <div id="metrics-grid" class="grid toggle-body"></div>
         </div>
+        <div id="infraction-log" class="panel">
+            <h3>Infraction log</h3>
+            <div class="infraction-filters"><select id="infraction-type-filter" title="Filter by infraction type"><option value="all">All types</option></select><input id="infraction-agent-filter" type="number" placeholder="agent id" title="Filter by agent ID"></div>
+            <div id="infraction-events"></div>
+        </div>
         <div id="obs-container" class="panel"><div id="obs-title"><span>Ego-centric observation (dashed = true footprint)</span><button type="button" class="obs-tool" onclick="resetObsZoom(event)">1x</button><button type="button" id="obsModeBtn" class="obs-tool" onclick="toggleObsMode(event)">BOTH</button><button type="button" id="obsLimitBtn" class="obs-tool on" onclick="toggleObsLimits(event)" title="Speed limits the policy observes: its own lane and, when present, the per-lane column">km/h</button><button type="button" class="obs-tool" onclick="toggleObsSize(event)">Expand</button></div><canvas id="obs-canvas"></canvas></div>
         <div id="controls" class="panel">
             <button id="btnPlay" class="btn icon" onclick="toggle()"></button>
             <span class="mono step-counter"><span id="stepNow">0</span><span class="dim"> / </span><span id="stepTotal">0</span></span>
-            <input id="sld" type="range" min="0" value="0" step="1">
+            <div id="timeline"><input id="sld" type="range" min="0" value="0" step="1"><div id="infraction-ticks"></div></div>
             <select id="speedSel" onchange="changeSpeed()"><option value="0.25">0.25x</option><option value="1">1x</option><option value="2">2x</option><option value="4" selected>4x</option><option value="8">8x</option><option value="16">16x</option></select>
             <input type="number" id="agentSearch" placeholder="agent id" onkeydown="if(event.key==='Enter') searchAgent()">
         </div>
@@ -453,6 +474,13 @@ __PAYLOAD_CHUNKS__
         const PARTNER_BLINDNESS_OUTLINE_COLOR = "#6d28d9";
         const PHANTOM_BRAKING_OUTLINE_COLOR = "#b45309";
         const INFRACTION_METRIC_COUNT = 4;
+        const INFRACTION_NAMES = ["COLLISION", "OFFROAD", "RED LIGHT", "STOP SIGN"];
+        const INFRACTION_SHORT_NAMES = ["×", "↗", "RL", "SS"];
+        const INFRACTION_COLORS = ["#e11d48", "#f97316", "#dc2626", "#a21caf"];
+        const INFRACTION_PREVIEW_SECONDS = 5;
+        const REPLAY_FRAMES_PER_SECOND = 10;
+        const INFRACTION_PREVIEW_FRAMES = INFRACTION_PREVIEW_SECONDS * REPLAY_FRAMES_PER_SECOND;
+        const INFRACTION_PREVIEW_RADIUS_METERS = 12;
         // [agent idx, first frame, end frame, name]: infractions the embedding page reports besides the env's own metrics
         const AGENT_MARKS = window.REPLAY_AGENT_MARKS || [];
         const DEFAULT_GOAL_RADIUS_METERS = 2;
@@ -470,6 +498,7 @@ __PAYLOAD_CHUNKS__
         const OBS_ZOOM_DEFAULT = 2.2, OBS_ZOOM_MIN = .45, OBS_ZOOM_MAX = 8;
         let obsZoom = OBS_ZOOM_DEFAULT, obsExpanded = false, obsMode = 2, obsShowLimits = true;
         let expertAgentIndices = new Set();
+        let infractionEvents = [], visibleInfractionEvents = [];
         const OBS_MODES = ["ALL","POOL","BOTH"];
         const EGO_LANE_SPEED_LIMIT_FEATURE = 8, MPS_TO_KMH = 3.6, SAME_LIMIT_LABEL_SPACING_PX = 100;
         const TYPED_ARRAYS = {float32:Float32Array, int32:Int32Array, int16:Int16Array};
@@ -575,6 +604,7 @@ self.onmessage = async event => {
             document.getElementById('ghost-key').style.display = hasGhost ? '' : 'none';
             document.getElementById('sld').max = frameMax();
             document.getElementById('stepTotal').textContent = frameMax();
+            buildInfractionEvents();
             updateBtn();
             const first = getFrameAgents(0)[0]; if (first) { cam.x = first.x; cam.y = first.y; }
             document.getElementById('loading-overlay').style.display = 'none';
@@ -607,12 +637,14 @@ self.onmessage = async event => {
             if (isActive) return VEHICLE_COLORS[Math.abs(id) % VEHICLE_COLORS.length];
             return isExpert ? DYNAMIC_EXPERT_COLOR : STATIC_AGENT_COLOR;
         }
-        function agentHasInfraction(frame, idx) {
+        function infractionKinds(frame, idx) {
             const metricsBase = (frame * H.agent_cap + idx) * F.mf;
+            const kinds = [];
             for (let metricIdx=0;metricIdx<INFRACTION_METRIC_COUNT;metricIdx++) {
-                if (C.metrics_f32[metricsBase+metricIdx] > 0) return true;
+                if (C.metrics_f32[metricsBase+metricIdx] > 0) kinds.push(metricIdx);
             }
-            return AGENT_MARKS.some(mark => mark[0] === idx && frame >= mark[1] && frame < mark[2]);
+            if (AGENT_MARKS.some(mark => mark[0] === idx && frame >= mark[1] && frame < mark[2])) kinds.push(INFRACTION_METRIC_COUNT);
+            return kinds;
         }
         function rr(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
         function drawAgentBody(a, outline) {
@@ -662,6 +694,98 @@ self.onmessage = async event => {
             while (onset > 0 && C.metrics_f32[base - stride] > 0) { onset--; base -= stride; }
             return onset;
         }
+        function buildInfractionEvents() {
+            const seen = new Set();
+            infractionEvents = [];
+            for (let frame = 0; frame < H.frames; frame++) {
+                for (let idx = 0; idx < H.agent_cap; idx++) {
+                    const agentBase = (frame * H.agent_cap + idx) * F.ai;
+                    if (!C.agent_i32[agentBase + 2] || C.agent_i32[agentBase + 1] !== 1) continue;
+                    const metricsBase = (frame * H.agent_cap + idx) * F.mf;
+                    for (let kind = 0; kind < INFRACTION_METRIC_COUNT; kind++) {
+                        const active = C.metrics_f32[metricsBase + kind] > 0;
+                        const previousActive = frame > 0 && C.metrics_f32[metricsBase - H.agent_cap * F.mf + kind] > 0;
+                        if (active && !previousActive) infractionEvents.push({frame:frame, idx:idx, agentId:C.agent_i32[agentBase], kind:kind, name:INFRACTION_NAMES[kind], pose:eventPose(frame, idx)});
+                    }
+                }
+            }
+            AGENT_MARKS.forEach(mark => {
+                if (mark[0] < 0 || mark[0] >= H.agent_cap || mark[1] < 0 || mark[1] >= H.frames) return;
+                const key = `${mark[0]}:${mark[1]}:${mark[3]}`;
+                if (seen.has(key)) return;
+                seen.add(key);
+                const agentBase = (mark[1] * H.agent_cap + mark[0]) * F.ai;
+                const agentId = C.agent_i32[agentBase] || mark[0];
+                infractionEvents.push({frame:mark[1], idx:mark[0], agentId:agentId, kind:INFRACTION_METRIC_COUNT, name:mark[3], pose:eventPose(mark[1], mark[0])});
+            });
+            infractionEvents.sort((a, b) => a.frame - b.frame || a.agentId - b.agentId || a.kind - b.kind);
+            const typeFilter = document.getElementById('infraction-type-filter');
+            typeFilter.replaceChildren();
+            const allTypes = document.createElement('option'); allTypes.value = 'all'; allTypes.textContent = 'All types'; typeFilter.append(allTypes);
+            [...new Set(infractionEvents.map(event => event.name))].forEach(name => { const option = document.createElement('option'); option.value = name; option.textContent = name; typeFilter.append(option); });
+            typeFilter.onchange = renderInfractionEvents;
+            document.getElementById('infraction-agent-filter').oninput = renderInfractionEvents;
+            document.getElementById('infraction-log').style.display = infractionEvents.length ? 'block' : 'none';
+            renderInfractionEvents();
+        }
+        function seekToInfraction(event) {
+            step = event.frame; play = false; updateBtn();
+            followedId = event.agentId;
+            draw(true);
+        }
+        function renderInfractionEvents() {
+            const type = document.getElementById('infraction-type-filter').value;
+            const agentText = document.getElementById('infraction-agent-filter').value;
+            const agentId = agentText === '' ? null : Number(agentText);
+            visibleInfractionEvents = infractionEvents.filter(event => (type === 'all' || event.name === type) && (agentId === null || event.agentId === agentId));
+            const list = document.getElementById('infraction-events'), ticks = document.getElementById('infraction-ticks');
+            list.replaceChildren(); ticks.replaceChildren();
+            if (!visibleInfractionEvents.length) {
+                const empty = document.createElement('div'); empty.className = 'infraction-empty'; empty.textContent = 'No matching infractions.'; list.append(empty); return;
+            }
+            const maxFrame = Math.max(1, frameMax());
+            visibleInfractionEvents.forEach((event, index) => {
+                const row = document.createElement('button'); row.type = 'button'; row.className = 'infraction-event'; row.style.borderLeftColor = infractionColor(event.kind);
+                row.innerHTML = `<span class="infraction-event-step">${event.frame}</span><span><span class="infraction-event-agent">Agent ${event.agentId}</span><br><span class="infraction-event-name"></span></span><span>›</span>`;
+                row.querySelector('.infraction-event-name').textContent = event.name;
+                row.onclick = () => seekToInfraction(event); list.append(row);
+                const tick = document.createElement('button'); tick.type = 'button'; tick.className = 'infraction-tick'; tick.style.left = `${100 * event.frame / maxFrame}%`; tick.style.background = infractionColor(event.kind); tick.style.marginLeft = `${(index % 3 - 1) * 3}px`;
+                tick.title = `Step ${event.frame}: Agent ${event.agentId} — ${event.name}`; tick.onclick = () => seekToInfraction(event); ticks.append(tick);
+            });
+        }
+        function updateInfractionSelection(frame) {
+            document.querySelectorAll('.infraction-tick').forEach((tick, index) => tick.classList.toggle('current', visibleInfractionEvents[index].frame === frame));
+            document.querySelectorAll('.infraction-event').forEach((row, index) => row.classList.toggle('current', visibleInfractionEvents[index].frame === frame));
+        }
+        function eventPose(frame, idx) {
+            const base = (frame * H.agent_cap + idx) * F.af;
+            return {x:C.agent_f32[base], y:C.agent_f32[base+1], z:C.agent_f32[base+2], h:C.agent_f32[base+3]};
+        }
+        function upcomingInfractionEvents(frame) {
+            return infractionEvents.filter(event => event.frame >= frame && event.frame - frame <= INFRACTION_PREVIEW_FRAMES && event.pose);
+        }
+        function previewOpacity(event, frame) {
+            return .08 + .14 * (1 - (event.frame - frame) / INFRACTION_PREVIEW_FRAMES);
+        }
+        function drawInfractionPreviewAreas(frame) {
+            for (const event of upcomingInfractionEvents(frame)) {
+                const pose = event.pose;
+                ctx.save(); ctx.translate(pose.x, pose.y);
+                ctx.fillStyle = `rgba(220,38,38,${previewOpacity(event, frame)})`;
+                ctx.strokeStyle = `rgba(220,38,38,${Math.min(.8, previewOpacity(event, frame) + .25)})`;
+                ctx.lineWidth = .16;
+                ctx.beginPath(); ctx.arc(0, 0, INFRACTION_PREVIEW_RADIUS_METERS, 0, 7); ctx.fill(); ctx.stroke();
+                ctx.restore();
+            }
+        }
+        function drawInfractionPreviewAreas3D(frame) {
+            for (const event of upcomingInfractionEvents(frame)) {
+                const pose = event.pose;
+                if (!tracePolygon(circlePoints(pose.x, pose.y, pose.z, INFRACTION_PREVIEW_RADIUS_METERS))) continue;
+                ctx.fillStyle = `rgba(220,38,38,${previewOpacity(event, frame)})`; ctx.fill();
+                ctx.strokeStyle = `rgba(220,38,38,${Math.min(.8, previewOpacity(event, frame) + .25)})`; ctx.lineWidth = 2; ctx.stroke();
+            }
+        }
         function drawCollisionFootprint(a, f, outline) {
             // Sprites round their corners; the simulator collides on the sharp box drawn here.
             const onset = infractionOnset(f, a.idx, 0);
@@ -688,6 +812,21 @@ self.onmessage = async event => {
                 drawPerturbationOutline(a, PARTNER_BLINDNESS_OUTLINE_COLOR, [6, 4], a.phantomBrakingActive ? 7 : 3);
             }
         }
+        function infractionColor(kind) { return INFRACTION_COLORS[kind] || INFRACTION_AGENT_COLOR; }
+        function infractionShortName(kind) { return INFRACTION_SHORT_NAMES[kind] || "!"; }
+        function drawInfractionHighlight(a) {
+            if (!a.infractions.length) return;
+            const padding = .18;
+            ctx.save();
+            ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 4 / cam.z;
+            if (a.type === 2) { ctx.beginPath(); ctx.arc(0, 0, Math.max(a.w, .7) / 2 + padding, 0, 7); }
+            else rr(-a.l/2-padding, -a.w/2-padding, a.l+2*padding, a.w+2*padding, Math.min(a.w*.30, a.l*.10)+padding);
+            ctx.stroke();
+            const badgeRadius = Math.max(.24, .18 * Math.max(a.l, a.w));
+            ctx.fillStyle = infractionColor(a.infractions[0]); ctx.beginPath(); ctx.arc(a.l/2 + badgeRadius, -a.w/2 - badgeRadius, badgeRadius, 0, 7); ctx.fill();
+            ctx.fillStyle = "#fff"; ctx.font = `bold ${Math.max(.22, badgeRadius * 1.35)}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(infractionShortName(a.infractions[0]), a.l/2 + badgeRadius, -a.w/2 - badgeRadius + .01);
+            ctx.restore();
+        }
         function agentAt(frame, idx) {
             // Light decode (no metric copies) — called for every agent every frame; metrics read on demand.
             const ib = (frame * H.agent_cap + idx) * F.ai;
@@ -695,12 +834,13 @@ self.onmessage = async event => {
             const fb = (frame * H.agent_cap + idx) * F.af;
             const agentType = C.agent_i32[ib+1], isActive = C.agent_i32[ib+3] === 1;
             const isExpert = expertAgentIndices.has(idx);
-            const hasInfraction = agentType === 1 && agentHasInfraction(frame, idx);
+            const infractions = agentType === 1 ? infractionKinds(frame, idx) : [];
+            const hasInfraction = infractions.length > 0;
             const agentColor = colorForAgent(C.agent_i32[ib], isActive, isExpert, hasInfraction);
             const goalRadiusField = H.agent_goal_radius_field;
             const defaultGoalRadius = H.default_goal_radius_meters || DEFAULT_GOAL_RADIUS_METERS;
             const goalRadius = Number.isInteger(goalRadiusField) && goalRadiusField < F.af ? C.agent_f32[fb+goalRadiusField] : defaultGoalRadius;
-            return {idx:idx, id:C.agent_i32[ib], type:agentType, cl:C.agent_i32[ib+6], slot:C.agent_i32[ib+7], partnerBlindnessActive:C.agent_i32[ib+8] === 1, phantomBrakingActive:C.agent_i32[ib+9] === 1, x:C.agent_f32[fb], y:C.agent_f32[fb+1], z:C.agent_f32[fb+2], h:C.agent_f32[fb+3], l:C.agent_f32[fb+4], w:C.agent_f32[fb+5], s:C.agent_f32[fb+6], st:C.agent_f32[fb+7], al:C.agent_f32[fb+8], alat:C.agent_f32[fb+9], jl:C.agent_f32[fb+10], jlat:C.agent_f32[fb+11], goalRadius:goalRadius, c:agentColor};
+            return {idx:idx, id:C.agent_i32[ib], type:agentType, cl:C.agent_i32[ib+6], slot:C.agent_i32[ib+7], partnerBlindnessActive:C.agent_i32[ib+8] === 1, phantomBrakingActive:C.agent_i32[ib+9] === 1, x:C.agent_f32[fb], y:C.agent_f32[fb+1], z:C.agent_f32[fb+2], h:C.agent_f32[fb+3], l:C.agent_f32[fb+4], w:C.agent_f32[fb+5], s:C.agent_f32[fb+6], st:C.agent_f32[fb+7], al:C.agent_f32[fb+8], alat:C.agent_f32[fb+9], jl:C.agent_f32[fb+10], jlat:C.agent_f32[fb+11], goalRadius:goalRadius, infractions:infractions, c:agentColor};
         }
         function getFrameAgents(frame) { const out = []; for (let i=0;i<H.agent_cap;i++) { const a = agentAt(frame, i); if (a) out.push(a); } return out; }
         function buildGhostPaths() {
@@ -1065,12 +1205,22 @@ self.onmessage = async event => {
         function boxCorners(x, y, z, h, l, w, pad) { const ch = Math.cos(h), sh = Math.sin(h), hl = l / 2 + pad, hw = w / 2 + pad; return [[-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]].map(([u, v]) => proj(x + u * ch - v * sh, y + u * sh + v * ch, z)); }
         function circlePoints(x, y, z, r) { const out = []; for (let k = 0; k < 16; k++) { const t = k / 16 * 2 * Math.PI; out.push(proj(x + r * Math.cos(t), y + r * Math.sin(t), z)); } return out; }
         function tracePolygon(pts) { if (pts.some(s => !s)) return false; ctx.beginPath(); pts.forEach((s, i) => i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1])); ctx.closePath(); return true; }
+        function drawInfractionHighlight3D(a, center) {
+            if (!a.infractions.length) return;
+            const footprint = a.type === 2 ? circlePoints(a.x, a.y, a.z, Math.max(a.w, .7) / 2 + .18) : boxCorners(a.x, a.y, a.z, a.h, a.l, a.w, .18);
+            if (tracePolygon(footprint)) { ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 4; ctx.setLineDash([]); ctx.stroke(); }
+            if (!center) return;
+            const radius = 10;
+            ctx.fillStyle = infractionColor(a.infractions[0]); ctx.beginPath(); ctx.arc(center[0] + 13, center[1] - 13, radius, 0, 7); ctx.fill();
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(infractionShortName(a.infractions[0]), center[0] + 13, center[1] - 12);
+        }
         function drawAgent3D(a, f, colors) {
             const outline = darkMode ? '#fff' : '#111';
             const body = a.type === 2 ? circlePoints(a.x, a.y, a.z, Math.max(a.w, 0.7) / 2) : boxCorners(a.x, a.y, a.z, a.h, a.l, a.w, 0);
             if (!tracePolygon(body)) return;
             ctx.fillStyle = a.c; ctx.fill(); ctx.strokeStyle = outline; ctx.lineWidth = 1; ctx.setLineDash([]); ctx.stroke();
             const cen = proj(a.x, a.y, a.z);
+            drawInfractionHighlight3D(a, cen);
             if (a.type !== 2 && cen) { const nose = proj(a.x + Math.cos(a.h) * a.l / 2, a.y + Math.sin(a.h) * a.l / 2, a.z); if (nose) { ctx.beginPath(); ctx.moveTo(cen[0], cen[1]); ctx.lineTo(nose[0], nose[1]); ctx.stroke(); } }
             if (a.phantomBrakingActive && tracePolygon(boxCorners(a.x, a.y, a.z, a.h, a.l, a.w, 0.5))) { ctx.strokeStyle = PHANTOM_BRAKING_OUTLINE_COLOR; ctx.lineWidth = 2.5; ctx.stroke(); }
             if (a.partnerBlindnessActive && tracePolygon(boxCorners(a.x, a.y, a.z, a.h, a.l, a.w, a.phantomBrakingActive ? 1 : 0.5))) { ctx.strokeStyle = PARTNER_BLINDNESS_OUTLINE_COLOR; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]); }
@@ -1100,6 +1250,7 @@ self.onmessage = async event => {
             ctx.drawImage(mapLayerFor(colors), 0, 0);
             ctx.lineCap = 'round';
             if (target && target.cl >= 0) { strokeRoad3D(target.cl, 'rgba(255,255,255,.35)', 5); strokeRoad3D(target.cl, colors.accent, 4); }
+            drawInfractionPreviewAreas3D(f);
             drawGhosts3D(f);
             for (const a of getFrameAgents(f)) drawAgent3D(a, f, colors);
             ctx.lineCap = 'butt';
@@ -1142,15 +1293,16 @@ self.onmessage = async event => {
             lastTarget = target;
             if (target) { cam.x = target.x; cam.y = target.y; if (is3D()) cam.cz = target.z; }
             updateUI(target);
-            if (is3D()) { draw3D(f, target, getColors()); lastDrawn = f; return; }
+            if (is3D()) { draw3D(f, target, getColors()); updateInfractionSelection(f); lastDrawn = f; return; }
             const colors = getColors(); ctx.fillStyle = colors.bg; ctx.fillRect(0,0,c.width,c.height); ctx.save(); ctx.translate(c.width/2,c.height/2); ctx.scale(cam.z,-cam.z); if(isEgoCam && target) ctx.rotate(Math.PI/2 - target.h); ctx.translate(-cam.x,-cam.y);
             ctx.lineCap='round'; ctx.strokeStyle=colors.road; ctx.lineWidth=.5; ctx.stroke(paths[0]); ctx.strokeStyle=colors.line; ctx.setLineDash([1,1]); ctx.stroke(paths[1]); ctx.setLineDash([]); ctx.strokeStyle=colors.edge; ctx.lineWidth=.8; ctx.stroke(paths[2]);
+            drawInfractionPreviewAreas(f);
             drawCurrentLane(target, colors);
             drawGhosts(f);
-            for(const a of getFrameAgents(f)){ ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(a.h); drawAgentBody(a, darkMode?'#fff':'#111'); drawPerturbationOutlines(a); drawCollisionFootprint(a, f, darkMode?'#fff':'#111'); ctx.restore(); ctx.save(); ctx.translate(a.x,a.y); if(isEgoCam && target) ctx.rotate(-Math.PI/2 + target.h); else ctx.scale(1,-1); ctx.fillStyle=colors.text; ctx.font='600 '+(14/cam.z)+'px system-ui'; ctx.textAlign='center'; ctx.fillText(a.id,0,(isEgoCam && target)?a.w/2+.5:-a.w/2-.5); ctx.restore(); if(a.id === followedId){ ctx.save(); ctx.translate(a.x,a.y); ctx.strokeStyle=colors.accent; ctx.lineWidth=3/cam.z; ctx.beginPath(); ctx.arc(0,0,Math.max(a.l,a.w)*1.2,0,7); ctx.stroke(); ctx.restore(); } }
+            for(const a of getFrameAgents(f)){ ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(a.h); drawInfractionHighlight(a); drawAgentBody(a, darkMode?'#fff':'#111'); drawPerturbationOutlines(a); drawCollisionFootprint(a, f, darkMode?'#fff':'#111'); ctx.restore(); ctx.save(); ctx.translate(a.x,a.y); if(isEgoCam && target) ctx.rotate(-Math.PI/2 + target.h); else ctx.scale(1,-1); ctx.fillStyle=colors.text; ctx.font='600 '+(14/cam.z)+'px system-ui'; ctx.textAlign='center'; ctx.fillText(a.id,0,(isEgoCam && target)?a.w/2+.5:-a.w/2-.5); ctx.restore(); if(a.id === followedId){ ctx.save(); ctx.translate(a.x,a.y); ctx.strokeStyle=colors.accent; ctx.lineWidth=3/cam.z; ctx.beginPath(); ctx.arc(0,0,Math.max(a.l,a.w)*1.2,0,7); ctx.stroke(); ctx.restore(); } }
             for(let i=0;i<H.traffic_static_count;i++){ const t=trafficAt(f,i); if(!t) continue; const sl=t.stop_line; ctx.lineCap='butt'; if(t.type === 1){ ctx.strokeStyle=trafficColor(t); ctx.lineWidth=Math.min(1.5,3/cam.z); } else { ctx.strokeStyle=t.type === 2 ? '#ff0000' : '#ffd700'; ctx.lineWidth=Math.min(1.2,2.5/cam.z); ctx.setLineDash([6/cam.z,4/cam.z]); } ctx.beginPath(); ctx.moveTo(sl[0],sl[1]); ctx.lineTo(sl[3],sl[4]); ctx.stroke(); ctx.setLineDash([]); }
             if(target){ for(const g of selectedGoals(f,target)){ ctx.strokeStyle='#38bdf8'; ctx.fillStyle='rgba(56,189,248,.22)'; ctx.lineWidth=Math.max(.25,2.5/cam.z); ctx.beginPath(); ctx.arc(g.x,g.y,g.radius,0,7); ctx.fill(); ctx.stroke(); } }
-            ctx.restore(); lastDrawn = f;
+            ctx.restore(); updateInfractionSelection(f); lastDrawn = f;
         }
         function toggle(){ play=!play; lastTick=performance.now(); updateBtn(); if(play) requestAnimationFrame(loop); }
         function updateBtn(){ document.getElementById('btnPlay').innerHTML = play ? SVG_PAUSE : SVG_PLAY; }

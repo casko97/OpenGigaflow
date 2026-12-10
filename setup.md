@@ -20,3 +20,10 @@ Workstation `soro-casko`: GTX 1080 Ti (sm_61), CUDA 11.8 toolkit at `/usr/local/
 7. Install cuda bindings matching CUDA 11.8: `uv pip install "cuda-python==11.8.*"`
 8. Run the tests: `make test PYTHON=opengigaflow.venv/bin/python`
 
+Short local test run for a machine without CUDA:
+
+```bash
+opengigaflow train train.data_dir=experiments/local_smoke \
+    train.device=cpu vec.backend=Serial vec.num_envs=2 vec.batch_size=2 env.num_agents=64 \
+    train.total_timesteps=8192 train.batch_size=2048 train.minibatch_size=1024 train.bptt_horizon=16
+```

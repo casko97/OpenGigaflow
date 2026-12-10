@@ -1056,6 +1056,18 @@ class SafetyRolloutFIFO:
             }
         )
 
+    def action_support(self, action_count):
+        """Count retained ordinary and active-hazard rows for every Q action."""
+        if action_count <= 0:
+            raise ValueError(f"action_count must be positive, got {action_count}")
+        action_rows = torch.zeros(action_count, dtype=torch.int64)
+        positive_action_rows = torch.zeros(action_count, dtype=torch.int64)
+        for rollout in self.rollouts:
+            action_rows += torch.bincount(rollout["actions"], minlength=action_count)
+            positive_actions = rollout["actions"][rollout["positive_indices"]]
+            positive_action_rows += torch.bincount(positive_actions, minlength=action_count)
+        return action_rows, positive_action_rows
+
     def _sample_rows(self, count, positive_only):
         counts = [
             rollout["positive_indices"].numel() if positive_only else rollout["returns"].numel()
@@ -1131,11 +1143,14 @@ class SafetyCriticUpdater:
         target_square_sum = 0.0
         residual_square_sum = 0.0
         sample_count = 0
+        action_count = None
         for _ in range(total_updates):
             batch_observations, batch_actions, batch_returns, positive_rows = self.fifo.sample(
                 self.minibatch_size, self.positive_fraction, device
             )
-            predictions = safety_action_values(self.critic(batch_observations.float()), batch_actions)
+            action_costs = self.critic(batch_observations.float())
+            action_count = action_costs.shape[1]
+            predictions = safety_action_values(action_costs, batch_actions)
             loss = torch.nn.functional.huber_loss(predictions, batch_returns)
             self.optimizer.zero_grad()
             loss.backward()
@@ -1150,6 +1165,7 @@ class SafetyCriticUpdater:
 
         target_variance = target_square_sum / sample_count - (target_sum / sample_count) ** 2
         explained_variance = float("nan") if target_variance <= 0.0 else 1.0 - residual_square_sum / sample_count / target_variance
+        action_rows, positive_action_rows = self.fifo.action_support(action_count)
 
         return {
             "safety_critic_loss": loss_sum / total_updates,
@@ -1158,6 +1174,10 @@ class SafetyCriticUpdater:
             "safety_critic_positive_rows": positive_rows_sum / total_updates,
             "safety_critic_positive_fraction": self.fifo.positive_row_count / self.fifo.row_count,
             "safety_critic_explained_variance": explained_variance,
+            "safety_critic_action_coverage": (action_rows > 0).float().mean().item(),
+            "safety_critic_positive_action_coverage": (positive_action_rows > 0).float().mean().item(),
+            "safety_critic_min_action_rows": action_rows.min().item(),
+            "safety_critic_min_positive_action_rows": positive_action_rows.min().item(),
         }
 
 

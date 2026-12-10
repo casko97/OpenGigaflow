@@ -7,7 +7,8 @@ import pytest
 
 import opengigaflow
 from opengigaflow.config_schema import validate_opengigaflow_config
-from opengigaflow.ocean.drive.drive import Drive
+from opengigaflow.ocean.drive import binding
+from opengigaflow.ocean.drive.drive import REPLAY_FRAME_KEYS, Drive
 from opengigaflow.rl import load_config
 
 MAP_DIR = "opengigaflow/resources/carla"
@@ -141,3 +142,20 @@ def test_disabled_randomization_spawns_only_generic_agents():
     _, states, infos = _rollout(Drive(**_mixed_kwargs(vehicle_randomization=False)))
     assert len(states["x"]) == AGENTS_PER_ENV  # no trailer slots
     assert infos and not any(key.startswith("vehicle_type/") for key in infos[0])
+
+
+def test_replay_frames_link_trailers_to_their_tractors():
+    env = Drive(**_kwargs(vehicle_types=_configured_vehicle_types({"tractor_trailer": 1.0})))
+    env.reset(seed=5)
+    env._initialize_replay_captures()
+    frame_arrays = env._replay_frame_arrays
+    env.get_obs_html_frame(*(frame_arrays[key] for key in REPLAY_FRAME_KEYS))
+    agent_rows = frame_arrays["agent_i32"][0]
+    tractor_indices = agent_rows[:, binding.AGENT_I32_RIG_TRACTOR_IDX]
+    trailer_rows = np.flatnonzero((tractor_indices >= 0) & (agent_rows[:, 2] == 1))
+    env.close()
+    assert trailer_rows.size > 0
+    linked_tractors = tractor_indices[trailer_rows]
+    assert np.unique(linked_tractors).size == linked_tractors.size
+    assert np.all(agent_rows[linked_tractors, 3] == 1)
+    assert np.all(tractor_indices[linked_tractors] == -1)

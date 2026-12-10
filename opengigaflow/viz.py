@@ -251,6 +251,7 @@ def encode_interactive_replay(scenario, replay):
         "frames": frame_count,
         "agent_cap": int(replay["agent_f32"].shape[1]),
         "agent_goal_radius_field": int(binding.AGENT_F32_GOAL_RADIUS_IDX),
+        "agent_rig_tractor_field": int(binding.AGENT_I32_RIG_TRACTOR_IDX),
         "default_goal_radius_meters": float(env_cfg["goal_radius"]),
         "traffic_cap": int(replay["traffic_i16"].shape[1]),
         "active_count": active_count,
@@ -832,11 +833,14 @@ self.onmessage = async event => {
             const ib = (frame * H.agent_cap + idx) * F.ai;
             if (!C.agent_i32[ib+2]) return null;
             const fb = (frame * H.agent_cap + idx) * F.af;
-            const agentType = C.agent_i32[ib+1], isActive = C.agent_i32[ib+3] === 1;
-            const isExpert = expertAgentIndices.has(idx);
+            const agentType = C.agent_i32[ib+1];
             const infractions = agentType === 1 ? infractionKinds(frame, idx) : [];
-            const hasInfraction = infractions.length > 0;
-            const agentColor = colorForAgent(C.agent_i32[ib], isActive, isExpert, hasInfraction);
+            const tractorField = H.agent_rig_tractor_field;
+            const tractorIdx = Number.isInteger(tractorField) && tractorField < F.ai ? C.agent_i32[ib+tractorField] : -1;
+            const colorIdx = tractorIdx >= 0 ? tractorIdx : idx;
+            const colorBase = (frame * H.agent_cap + colorIdx) * F.ai;
+            const colorInfraction = tractorIdx >= 0 ? infractionKinds(frame, tractorIdx).length > 0 : infractions.length > 0;
+            const agentColor = colorForAgent(C.agent_i32[colorBase], C.agent_i32[colorBase+3] === 1, expertAgentIndices.has(colorIdx), colorInfraction);
             const goalRadiusField = H.agent_goal_radius_field;
             const defaultGoalRadius = H.default_goal_radius_meters || DEFAULT_GOAL_RADIUS_METERS;
             const goalRadius = Number.isInteger(goalRadiusField) && goalRadiusField < F.af ? C.agent_f32[fb+goalRadiusField] : defaultGoalRadius;

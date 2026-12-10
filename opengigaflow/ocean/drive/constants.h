@@ -383,8 +383,10 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 #define AGENT_F32_GOAL_RADIUS_IDX 12
 // sim_x/y/z, heading, length, width, speed, steering, accel_long, accel_lat, jerk_long, jerk_lat, goal_radius
 #define AGENT_F32_FIELDS 13
-// id, type, sim_valid, active_agent, stopped, removed, lane_idx, active_idx, blindness_active, braking_active
-#define AGENT_I32_FIELDS 10
+#define AGENT_I32_RIG_TRACTOR_IDX 10 // tractor agent idx on a trailer row, else -1
+// id, type, sim_valid, active_agent, stopped, removed, lane_idx, active_idx, blindness_active, braking_active,
+// rig_tractor_idx
+#define AGENT_I32_FIELDS 11
 #define GOAL_XY_FIELDS 2 // goal x, y per goal slot; reached slots stay zeroed
 #define METRICS_F32_FIELDS NUM_METRICS
 #define TRAFFIC_I16_FIELDS 3 // is_valid, type, state

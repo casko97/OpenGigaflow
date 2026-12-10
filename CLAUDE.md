@@ -11,6 +11,8 @@ Activate venv before `python`/`opengigaflow`: `source .venv/bin/activate`
 ## Commands
 - **Rebuild C (mandatory after .c/.h change):** `python setup.py build_ext --inplace --force`
 - **Train:** `opengigaflow train [train.learning_rate=0.001 env.num_agents=512]`
+- **Test:** `make test` (unit + eval + C, auto-rebuilds the extension); single suite: `make test-unit|test-eval|test-c`
+- **Format:** `pre-commit run --all-files` (ruff-format + clang-format)
 
 ## Coding Standards
 - **Naming:** explicit (`active_agent_count`, `closest_lane_idx`); never `n/tmp/val/foo` except tiny local math. Keep units in names: `_seconds/_meters/_mps/_idx/_count`.

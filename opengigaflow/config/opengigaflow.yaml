@@ -264,10 +264,10 @@ env:
   # Append to every traffic-control row the seconds the light stays yellow / traffic_light_yellow_max_s (clipped at 1,
   # 0 unless yellow); co-sims feed the simulator's own timer, clipped to the same training max
   obs_traffic_light_yellow_remaining: true
-  # Append the ego's 8 control limits to its ego row, each / (2 x its default limit), clipped at 1
-  obs_ego_control_limits: false
-  # Append the ego's trailer: has trailer, length, hitch offset, hitch-to-axle, articulation angle and rate (0 if none)
-  obs_ego_trailer_state: false
+  # Model input layout. base: the original ego row (shipped checkpoints). extended: also the ego's 8 control limits,
+  # each / (2 x its default) clipped at 1, and its trailer (has trailer, length, hitch offset, hitch-to-axle,
+  # articulation angle and rate; zeros without one). A checkpoint loads only with the layout it was trained with.
+  obs_ego_inputs: base
   # Fraction of segment observation slots to drop (reduces obs size)
   obs_dropout_lane: 0.5
   obs_dropout_boundary: 0.4

@@ -117,6 +117,17 @@ def load_benchmark_config(config_path, selected_names, map_dir_override=None, nu
     return environment_config, resolved_benchmarks
 
 
+def reject_ego_obs_layout_change(requested_env, checkpoint_env, checkpoint_config_path):
+    """A checkpoint's ego encoder only takes the ego columns it was trained with."""
+    requested = requested_env.get("obs_ego_inputs", "base")
+    trained = checkpoint_env.get("obs_ego_inputs", "base")  # configs saved before the setting existed are base
+    if requested != trained:
+        raise opengigaflow.APIUsageError(
+            f"env.obs_ego_inputs={requested} does not match the checkpoint at {checkpoint_config_path}, which was "
+            f"trained with obs_ego_inputs={trained}; set env.obs_ego_inputs={trained} or train from scratch"
+        )
+
+
 def load_checkpoint_architecture(args):
     """-> (args with the checkpoint's policy, env architecture and policy_name merged in, checkpoint config path)."""
     model_path = args["load_model_path"]
@@ -129,10 +140,10 @@ def load_checkpoint_architecture(args):
     merged["policy"].update(_require_mapping(checkpoint_config.get("policy"), "checkpoint config policy"))
     checkpoint_env = _require_mapping(checkpoint_config.get("env"), "checkpoint config env")
     accepted_env_keys = opengigaflow_constructor_keys()
+    reject_ego_obs_layout_change(args["env"], checkpoint_env, config_path)
     # a config saved before this obs column existed carries no key: that policy has no such column
     merged["env"]["obs_traffic_light_yellow_remaining"] = False
-    merged["env"]["obs_ego_control_limits"] = False
-    merged["env"]["obs_ego_trailer_state"] = False
+    merged["env"]["obs_ego_inputs"] = "base"
     merged["env"].update({key: value for key, value in checkpoint_env.items() if key in accepted_env_keys})
     if "policy_name" not in checkpoint_config:
         raise opengigaflow.APIUsageError("Checkpoint config is missing policy_name")

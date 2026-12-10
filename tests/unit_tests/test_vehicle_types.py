@@ -10,6 +10,7 @@ import opengigaflow
 from opengigaflow.config_schema import validate_opengigaflow_config
 from opengigaflow.ocean.drive import binding
 from opengigaflow.ocean.drive.drive import REPLAY_FRAME_KEYS, Drive
+from opengigaflow.ocean.evaluation_utils.evaluation_utils import reject_ego_obs_layout_change
 from opengigaflow.ocean.torch import Drive as Policy
 from opengigaflow.rl import load_config
 
@@ -163,19 +164,20 @@ def test_replay_frames_link_trailers_to_their_tractors():
     assert np.all(tractor_indices[linked_tractors] == -1)
 
 
-def test_ego_obs_flags_extend_the_ego_block():
-    plain = Drive(**_kwargs(config_only=True))
-    limits = Drive(**_kwargs(obs_ego_control_limits=True, config_only=True))
-    both = Drive(**_kwargs(obs_ego_control_limits=True, obs_ego_trailer_state=True, config_only=True))
-    assert limits.ego_features == plain.ego_features + binding.EGO_CONTROL_LIMIT_FEATURES
-    assert both.ego_features == limits.ego_features + binding.EGO_TRAILER_FEATURES
-    assert both.num_obs - plain.num_obs == both.ego_features - plain.ego_features
+def test_extended_ego_inputs_extend_the_ego_block():
+    base = Drive(**_kwargs(config_only=True))
+    extended = Drive(**_kwargs(obs_ego_inputs="extended", config_only=True))
+    added_features = binding.EGO_CONTROL_LIMIT_FEATURES + binding.EGO_TRAILER_FEATURES
+    assert base.ego_features == binding.EGO_FEATURES
+    assert extended.ego_features == base.ego_features + added_features
+    assert extended.num_obs - base.num_obs == added_features
+    with pytest.raises(ValueError, match="obs_ego_inputs"):
+        Drive(**_kwargs(obs_ego_inputs="legacy", config_only=True))
 
 
 def test_policy_runs_on_the_extended_ego_block():
-    overrides = ["env.obs_ego_control_limits=true", "env.obs_ego_trailer_state=true"]
-    policy_config = load_config("opengigaflow", overrides=overrides)["policy"]
-    env = Drive(**_mixed_kwargs(obs_ego_control_limits=True, obs_ego_trailer_state=True))
+    policy_config = load_config("opengigaflow", overrides=["env.obs_ego_inputs=extended"])["policy"]
+    env = Drive(**_mixed_kwargs(obs_ego_inputs="extended"))
     observations, _ = env.reset(seed=5)
     policy = Policy(env, **policy_config)
     logits, value = policy(torch.from_numpy(observations))
@@ -184,3 +186,15 @@ def test_policy_runs_on_the_extended_ego_block():
     assert torch.isfinite(logits).all() and torch.isfinite(value).all()
     trailer_columns = observations[:, binding.EGO_FEATURES + binding.EGO_CONTROL_LIMIT_FEATURES]
     assert set(np.unique(trailer_columns)) == {0.0, 1.0}
+
+
+def test_checkpoint_ego_inputs_must_match_the_request():
+    config_env = load_config("opengigaflow", overrides=["env.obs_ego_inputs=extended"])["env"]
+    old_checkpoint_env = {"obs_traffic_light_yellow_remaining": True}
+    reject_ego_obs_layout_change({"obs_ego_inputs": "base"}, old_checkpoint_env, "old/config.yaml")
+    with pytest.raises(opengigaflow.APIUsageError, match="obs_ego_inputs=extended does not match"):
+        reject_ego_obs_layout_change(config_env, old_checkpoint_env, "old/config.yaml")
+    extended_checkpoint_env = {"obs_ego_inputs": "extended"}
+    reject_ego_obs_layout_change(config_env, extended_checkpoint_env, "new/config.yaml")
+    with pytest.raises(opengigaflow.APIUsageError, match="set env.obs_ego_inputs=extended"):
+        reject_ego_obs_layout_change({"obs_ego_inputs": "base"}, extended_checkpoint_env, "new/config.yaml")

@@ -173,6 +173,7 @@ def encode_interactive_replay(scenario, replay):
         traffic_types.append(int(elem.get("type", 0)))
 
     env_cfg = replay["env"]
+    extended_ego_inputs = env_cfg.get("obs_ego_inputs", "base") == "extended"
     scales = _obs_scales(env_cfg)
     lane_count = compute_effective_road_obs_count(env_cfg["obs_slots_lane_n"], env_cfg.get("obs_dropout_lane", 0.0))
     boundary_count = compute_effective_road_obs_count(
@@ -274,10 +275,8 @@ def encode_interactive_replay(scenario, replay):
         "reward_conditioning": bool(env_cfg["reward_conditioning"]),
         "obs_slots_partners_n": int(env_cfg["obs_slots_partners_n"]),
         "ego_dim": int(binding.EGO_FEATURES)
-        + (int(binding.EGO_CONTROL_LIMIT_FEATURES) if env_cfg.get("obs_ego_control_limits") else 0)
-        + (int(binding.EGO_TRAILER_FEATURES) if env_cfg.get("obs_ego_trailer_state") else 0),
-        "ego_extra_labels": (EGO_CONTROL_LIMIT_LABELS if env_cfg.get("obs_ego_control_limits") else [])
-        + (EGO_TRAILER_LABELS if env_cfg.get("obs_ego_trailer_state") else []),
+        + (int(binding.EGO_CONTROL_LIMIT_FEATURES) + int(binding.EGO_TRAILER_FEATURES) if extended_ego_inputs else 0),
+        "ego_extra_labels": EGO_CONTROL_LIMIT_LABELS + EGO_TRAILER_LABELS if extended_ego_inputs else [],
         "reward_coef_count": int(binding.NUM_REWARD_COEFS),
         "partner_features": int(binding.PARTNER_FEATURES) + int(binding.PARTNER_RELATIVE_VELOCITY_FEATURES),
         "lane_features": int(binding.LANE_FEATURES) + int(binding.LANE_SPEED_LIMIT_FEATURES),

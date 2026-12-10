@@ -133,6 +133,11 @@ class GoalRegen(Enum):
     rolling = 1
 
 
+class EgoObsInputs(Enum):
+    base = 0
+    extended = 1
+
+
 class GoalSource(Enum):
     route = 0
     map = 1
@@ -287,8 +292,7 @@ class DriveEnvConfig:
     obs_slots_partners_n: int = _constrained_field(NONNEGATIVE_INT_CONSTRAINT)
     obs_slots_traffic_controls_n: int = _constrained_field(NONNEGATIVE_INT_CONSTRAINT)
     obs_traffic_light_yellow_remaining: bool = MISSING
-    obs_ego_control_limits: bool = MISSING
-    obs_ego_trailer_state: bool = MISSING
+    obs_ego_inputs: EgoObsInputs = MISSING
     obs_dropout_lane: float = _constrained_field(PROBABILITY_CONSTRAINT)
     obs_dropout_boundary: float = _constrained_field(PROBABILITY_CONSTRAINT)
     obs_lane_stride: int = _constrained_field(POSITIVE_INT_CONSTRAINT)

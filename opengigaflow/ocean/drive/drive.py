@@ -12,6 +12,7 @@ LOG_MIN_AGENT_EPISODES = 1  # emit env logs as soon as any episode completed; th
 REPLAY_FRAME_KEYS = ("agent_f32", "agent_i32", "metrics_f32", "traffic_i16", "goals_f32", "rewards_f32", "coefs_f32")
 
 
+EGO_OBS_INPUTS = ("base", "extended")
 VEHICLE_TYPE_SIZE_KEYS = ("length_m", "width_m", "height_m")
 VEHICLE_TYPE_RIG_KEYS = ("trailer_length_m", "hitch_offset_m", "trailer_hitch_to_axle_m")
 VEHICLE_TYPE_LIMIT_KEYS = (
@@ -205,8 +206,7 @@ class Drive(opengigaflow.VecEnv):
         obs_slots_partners_n=16,
         obs_slots_traffic_controls_n=4,
         obs_traffic_light_yellow_remaining=False,
-        obs_ego_control_limits=False,
-        obs_ego_trailer_state=False,
+        obs_ego_inputs="base",
         traffic_lights_enabled=True,
         stop_signs_enabled=False,
         starting_map=0,
@@ -399,10 +399,8 @@ class Drive(opengigaflow.VecEnv):
         if "pdm" in (sdc_controller, non_sdc_controller) and simulation_mode == "gigaflow" and goal_source != "route":
             raise ValueError("the pdm controller follows the agent's route: gigaflow needs goal_source 'route'")
 
-        self.ego_features = (
-            binding.EGO_FEATURES
-            + (binding.EGO_CONTROL_LIMIT_FEATURES if obs_ego_control_limits else 0)
-            + (binding.EGO_TRAILER_FEATURES if obs_ego_trailer_state else 0)
+        self.ego_features = binding.EGO_FEATURES + (
+            binding.EGO_CONTROL_LIMIT_FEATURES + binding.EGO_TRAILER_FEATURES if obs_ego_inputs == "extended" else 0
         )
 
         self.obs_slots_lane_n = obs_slots_lane_n
@@ -415,8 +413,11 @@ class Drive(opengigaflow.VecEnv):
         self.stop_signs_enabled = stop_signs_enabled
         self.obs_slots_traffic_controls_n = obs_slots_traffic_controls_n
         self.obs_traffic_light_yellow_remaining = int(bool(obs_traffic_light_yellow_remaining))
-        self.obs_ego_control_limits = int(bool(obs_ego_control_limits))
-        self.obs_ego_trailer_state = int(bool(obs_ego_trailer_state))
+        if obs_ego_inputs not in EGO_OBS_INPUTS:
+            raise ValueError(f"obs_ego_inputs must be one of {EGO_OBS_INPUTS}. Got: {obs_ego_inputs}")
+        self.obs_ego_inputs = obs_ego_inputs
+        self.obs_ego_control_limits = int(obs_ego_inputs == "extended")
+        self.obs_ego_trailer_state = int(obs_ego_inputs == "extended")
         self.obs_norm_speed_mps = float(obs_norm_speed_mps)
         if not np.isfinite(self.obs_norm_speed_mps) or self.obs_norm_speed_mps <= 0.0:
             raise ValueError(f"obs_norm_speed_mps must be finite and > 0. Got: {obs_norm_speed_mps}")

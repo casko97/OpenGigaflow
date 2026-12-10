@@ -2929,6 +2929,7 @@ static void attach_trailer(Drive *env, int tractor_idx, const Agent *trailer_tem
     place_trailer_aligned(tractor, trailer);
     copy_pose_to_prev(trailer);
     clear_agent_motion(trailer);
+    trailer->seconds_stopped = 0.0f;
     trailer->sim_valid = 1;
     trailer->removed = 0;
     trailer->articulation_clamped = 0;
@@ -2937,6 +2938,20 @@ static void attach_trailer(Drive *env, int tractor_idx, const Agent *trailer_tem
     trailer->rig_partner_idx = tractor_idx;
     tractor->rig_role = RIG_ROLE_TRACTOR;
     tractor->rig_partner_idx = trailer_idx;
+}
+
+// unattached trailer slots stay out of the static list so per-agent scans skip them
+static void list_attached_trailers(Drive *env) {
+    int listed_count = env->cosim_partner_slots + env->scripted_pedestrian_slots;
+    for (int k = 0; k < env->trailer_slots; k++) {
+        int trailer_idx = env->first_trailer_slot_idx + k;
+        if (env->agents[trailer_idx].rig_role != RIG_ROLE_TRAILER) {
+            continue;
+        }
+        env->static_agent_indices[listed_count++] = trailer_idx;
+    }
+    env->static_agent_count = listed_count;
+    env->num_agents = env->active_agent_count + listed_count;
 }
 
 static bool spawn_agent(Drive *env, int agent_idx, int num_agents) {
@@ -3375,11 +3390,7 @@ void set_active_agents(Drive *env) {
             env->static_agent_indices[partner_slots + k] = pedestrian_idx;
             env->pedestrians[k].agent_idx = pedestrian_idx;
         }
-        for (int k = 0; k < trailer_slots; k++) {
-            env->static_agent_indices[partner_slots + pedestrian_slots + k] = env->first_trailer_slot_idx + k;
-        }
         reset_scripted_pedestrians(env);
-        env->static_agent_count = static_slots;
 
         for (int i = 0; i < num_agents_to_create; i++) {
             env->active_agent_indices[i] = i;
@@ -3395,7 +3406,7 @@ void set_active_agents(Drive *env) {
                 env->map_name);
         }
         env->active_agent_count = num_agents_to_create;
-        env->num_agents = num_agents_to_create + static_slots;
+        list_attached_trailers(env);
 
         return;
     }
@@ -5261,6 +5272,7 @@ void c_reset(Drive *env) {
                 env->agents[agent_idx].removed = 1;
             }
         }
+        list_attached_trailers(env);
 
         // spawn_agent already set poses, routes and goals
         for (int x = 0; x < env->active_agent_count; x++) {

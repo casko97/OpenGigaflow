@@ -297,6 +297,47 @@ static int test_no_rigs_when_rig_weight_is_zero(void) {
     return 0;
 }
 
+static int expect_static_list_holds_attached_trailers(const Drive *env) {
+    int attached_count = 0;
+    for (int k = 0; k < env->trailer_slots; k++) {
+        const Agent *trailer = &env->agents[env->first_trailer_slot_idx + k];
+        if (trailer->rig_role != RIG_ROLE_TRAILER) {
+            continue;
+        }
+        EXPECT_NEAR(trailer->seconds_stopped, 0.0f, 0.0f);
+        attached_count++;
+    }
+    EXPECT_TRUE(attached_count > 0 && attached_count < env->trailer_slots);
+    EXPECT_EQ_INT(env->static_agent_count, attached_count);
+    EXPECT_EQ_INT(env->num_agents, env->active_agent_count + attached_count);
+    int previous_trailer_idx = -1;
+    for (int listed = 0; listed < env->static_agent_count; listed++) {
+        int trailer_idx = env->static_agent_indices[listed];
+        EXPECT_EQ_INT(env->agents[trailer_idx].rig_role, RIG_ROLE_TRAILER);
+        EXPECT_TRUE(trailer_idx > previous_trailer_idx);
+        previous_trailer_idx = trailer_idx;
+    }
+    return 0;
+}
+
+static int test_static_list_holds_only_attached_trailers(void) {
+    srand(61);
+    Drive env = drive_test_env_config(drive_carla_map(), SIMULATION_MODE_GIGAFLOW, 16, 0);
+    env.vehicle_types[GENERIC_VEHICLE_TYPE_IDX].weight = 0.5f;
+    drive_test_add_rig_type(&env, 0.5f);
+    allocate(&env);
+    c_reset(&env);
+    EXPECT_EQ_INT(expect_static_list_holds_attached_trailers(&env), 0);
+    c_step(&env);
+    for (int k = 0; k < env.trailer_slots; k++) {
+        env.agents[env.first_trailer_slot_idx + k].seconds_stopped = 100.0f;
+    }
+    c_reset(&env);
+    EXPECT_EQ_INT(expect_static_list_holds_attached_trailers(&env), 0);
+    free_allocated(&env);
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     RUN_TEST(test_attached_trailer_is_aligned_behind_hitch);
@@ -311,5 +352,6 @@ int main(void) {
     RUN_TEST(test_rig_trailer_follows_through_c_step);
     RUN_TEST(test_failed_rig_spawn_leaves_trailer_invalid);
     RUN_TEST(test_no_rigs_when_rig_weight_is_zero);
+    RUN_TEST(test_static_list_holds_only_attached_trailers);
     return test_summary(failures);
 }

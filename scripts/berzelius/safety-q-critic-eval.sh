@@ -18,6 +18,8 @@
 # Default: calibrate the Q critic's threshold on the first 16 of 64 self-play
 # scenes and report the remaining 48. For a held-out replay run, set BENCHMARK,
 # DT_SECONDS, and a frozen RISK_THRESHOLD; do not set CALIBRATION_SCENARIOS.
+# Set RENDER_SCENARIOS=true to write interactive pages that show the executed
+# action and the Q-shadow top-3 candidates. This renders every evaluated scene.
 #
 # Self-play example:
 #   RUN_DIR=experiments/safety_q_critic_pilot_<job> sbatch scripts/berzelius/safety-q-critic-eval.sh

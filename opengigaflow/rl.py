@@ -90,6 +90,8 @@ FLOPS_PER_TFLOP = 1e12
 ENV_NAME = "opengigaflow"
 LOG_INTERVAL_SECONDS = 0.25
 MAX_DASHBOARD_USER_STATS = 30
+SAFETY_SHADOW_TOP_K = 3
+SAFETY_Q_REPLAY_SCALE = 0.002
 LABEL_COLOR = "[cyan]"
 UNIT_COLOR = "[dim default]"
 TITLE_COLOR = "[bright_cyan]"
@@ -1921,6 +1923,12 @@ class SafetyCriticTrace:
         self.lowest_risk_actions = []
         self.policy_action_ranks = []
         self.policy_action_excess_costs = []
+        self.shadow_available = []
+        self.shadow_actions = []
+        self.shadow_risks = []
+        self.shadow_candidate_actions = []
+        self.shadow_candidate_risks = []
+        self.shadow_candidate_probabilities = []
 
     def append(
         self,
@@ -1939,6 +1947,12 @@ class SafetyCriticTrace:
         lowest_risk_actions,
         policy_action_ranks,
         policy_action_excess_costs,
+        shadow_available,
+        shadow_actions,
+        shadow_risks,
+        shadow_candidate_actions,
+        shadow_candidate_risks,
+        shadow_candidate_probabilities,
     ):
         self.predictions.append(predictions.astype(np.float32, copy=True))
         self.costs.append(costs.astype(np.float32, copy=True))
@@ -1955,6 +1969,12 @@ class SafetyCriticTrace:
         self.lowest_risk_actions.append(lowest_risk_actions.astype(np.int32, copy=True))
         self.policy_action_ranks.append(policy_action_ranks.astype(np.int32, copy=True))
         self.policy_action_excess_costs.append(policy_action_excess_costs.astype(np.float32, copy=True))
+        self.shadow_available.append(shadow_available.astype(np.bool_, copy=True))
+        self.shadow_actions.append(shadow_actions.astype(np.int32, copy=True))
+        self.shadow_risks.append(shadow_risks.astype(np.float32, copy=True))
+        self.shadow_candidate_actions.append(shadow_candidate_actions.astype(np.int32, copy=True))
+        self.shadow_candidate_risks.append(shadow_candidate_risks.astype(np.float32, copy=True))
+        self.shadow_candidate_probabilities.append(shadow_candidate_probabilities.astype(np.float32, copy=True))
 
     def save(self, path):
         np.savez_compressed(
@@ -1974,6 +1994,12 @@ class SafetyCriticTrace:
             lowest_risk_action=np.concatenate(self.lowest_risk_actions),
             policy_action_risk_rank=np.concatenate(self.policy_action_ranks),
             policy_action_excess_risk=np.concatenate(self.policy_action_excess_costs),
+            shadow_available=np.concatenate(self.shadow_available),
+            shadow_action=np.concatenate(self.shadow_actions),
+            shadow_risk=np.concatenate(self.shadow_risks),
+            shadow_candidate_action=np.concatenate(self.shadow_candidate_actions),
+            shadow_candidate_risk=np.concatenate(self.shadow_candidate_risks),
+            shadow_candidate_probability=np.concatenate(self.shadow_candidate_probabilities),
         )
 
 
@@ -2115,12 +2141,36 @@ def _run_eval_rollout(
                         lowest_risk_action = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
                         policy_action_risk_rank = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
                         policy_action_excess_risk = torch.full_like(safety_prediction, float("nan"))
+                        shadow_available = torch.zeros(batch_size, device=action_costs.device, dtype=torch.bool)
+                        shadow_action = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
+                        shadow_risk = torch.full_like(safety_prediction, float("nan"))
+                        shadow_candidate_actions = torch.full(
+                            (batch_size, SAFETY_SHADOW_TOP_K), -1, device=action_costs.device, dtype=torch.long
+                        )
+                        shadow_candidate_risks = torch.full(
+                            (batch_size, SAFETY_SHADOW_TOP_K), float("nan"), device=action_costs.device
+                        )
+                        shadow_candidate_probabilities = torch.full(
+                            (batch_size, SAFETY_SHADOW_TOP_K), float("nan"), device=action_costs.device
+                        )
+                        shadow_action_risks = None
                     else:
                         policy_action_indices = action
                         lowest_risk_action = action_costs.argmin(dim=1)
                         policy_action_risk_rank = (action_costs < safety_prediction.unsqueeze(1)).sum(dim=1) + 1
                         policy_action_excess_risk = safety_prediction - action_costs.min(dim=1).values
                         action_q_available = torch.ones_like(action, dtype=torch.bool)
+                        candidate_count = min(SAFETY_SHADOW_TOP_K, action_costs.shape[1])
+                        policy_probabilities = torch.softmax(logits.float(), dim=-1)
+                        shadow_candidate_probabilities, shadow_candidate_actions = torch.topk(
+                            policy_probabilities, candidate_count, dim=1
+                        )
+                        shadow_candidate_risks = action_costs.gather(1, shadow_candidate_actions)
+                        shadow_candidate_idx = shadow_candidate_risks.argmin(dim=1, keepdim=True)
+                        shadow_action = shadow_candidate_actions.gather(1, shadow_candidate_idx).flatten()
+                        shadow_risk = shadow_candidate_risks.gather(1, shadow_candidate_idx).flatten()
+                        shadow_available = torch.ones_like(action, dtype=torch.bool)
+                        shadow_action_risks = torch.round(action_costs / SAFETY_Q_REPLAY_SCALE).to(torch.int16)
                 else:
                     safety_prediction = None
                 if discrete_policy:
@@ -2144,6 +2194,23 @@ def _run_eval_rollout(
                     value,
                     logprob,
                     entropy,
+                    safety_shadow=(
+                        None
+                        if safety_critic is None
+                        else {
+                            "available": shadow_available[:agents_per_batch],
+                            "action": shadow_action[:agents_per_batch],
+                            "risk": shadow_risk[:agents_per_batch],
+                            "candidate_action": shadow_candidate_actions[:agents_per_batch],
+                            "candidate_risk": shadow_candidate_risks[:agents_per_batch],
+                            "candidate_probability": shadow_candidate_probabilities[:agents_per_batch],
+                            "action_risks": (
+                                None
+                                if shadow_action_risks is None
+                                else shadow_action_risks[:agents_per_batch]
+                            ),
+                        }
+                    ),
                 )
 
             vecenv.send(action)
@@ -2165,6 +2232,12 @@ def _run_eval_rollout(
                     lowest_risk_action[:agents_per_batch].cpu().numpy(),
                     policy_action_risk_rank[:agents_per_batch].cpu().numpy(),
                     policy_action_excess_risk[:agents_per_batch].float().cpu().numpy(),
+                    shadow_available[:agents_per_batch].cpu().numpy(),
+                    shadow_action[:agents_per_batch].cpu().numpy(),
+                    shadow_risk[:agents_per_batch].float().cpu().numpy(),
+                    shadow_candidate_actions[:agents_per_batch].cpu().numpy(),
+                    shadow_candidate_risks[:agents_per_batch].float().cpu().numpy(),
+                    shadow_candidate_probabilities[:agents_per_batch].float().cpu().numpy(),
                 )
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]

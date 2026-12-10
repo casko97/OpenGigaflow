@@ -69,7 +69,7 @@ class EvalReplayCapture:
     def pending_count(self):
         return len(self.pending_replays)
 
-    def capture_frame(self, obs, policy_obs_tensor, raw_action, action, logits, value, logprob, entropy):
+    def capture_frame(self, obs, policy_obs_tensor, raw_action, action, logits, value, logprob, entropy, safety_shadow=None):
         if self.policy_history_frame_count == self.capture_batch_steps:
             self.policy_history = {}
             self.policy_history_frame_count = 0
@@ -91,6 +91,14 @@ class EvalReplayCapture:
             discrete_logits = logits if isinstance(logits, torch.Tensor) else logits[0]
             replay_frame["policy_probs"] = (
                 torch.softmax(discrete_logits[: self.agents_per_batch], dim=-1).detach().float().cpu().numpy()
+            )
+        if safety_shadow is not None:
+            replay_frame.update(
+                {
+                    f"shadow_{name}": value.detach().cpu().numpy()
+                    for name, value in safety_shadow.items()
+                    if value is not None
+                }
             )
         if self.pool_slot_counts is not None:
             for pool_name, pool_values in self.pool_slot_counts(policy_obs_tensor).items():

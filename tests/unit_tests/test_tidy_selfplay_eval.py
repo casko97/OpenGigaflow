@@ -8,6 +8,7 @@ import zlib
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 import tidy_selfplay_eval as tidy
 from replay_fixtures import relative_tree
 
@@ -195,3 +196,32 @@ def test_all_mode_keeps_every_agents_observations(tmp_path):
 def test_unknown_observation_agents_mode_is_refused(tmp_path):
     with pytest.raises(opengigaflow.APIUsageError, match="capture_observations_agents"):
         _capture(tmp_path, "nobody")
+
+
+def test_replay_capture_keeps_shadow_action_candidates(tmp_path):
+    capture = _capture(tmp_path, "all")
+    capture.capture_frame(
+        obs=np.zeros((2, 3), dtype=np.float32),
+        policy_obs_tensor=torch.zeros((2, 3)),
+        raw_action=np.array([2, 1], dtype=np.int32),
+        action=np.zeros((2, 2), dtype=np.float32),
+        logits=torch.zeros((2, 12)),
+        value=torch.zeros((2, 1)),
+        logprob=torch.zeros(2),
+        entropy=torch.zeros(2),
+        safety_shadow={
+            "available": torch.tensor([True, True]),
+            "action": torch.tensor([2, 0]),
+            "risk": torch.tensor([0.1, 0.2]),
+            "candidate_action": torch.tensor([[2, 1, 0], [0, 1, 2]]),
+            "candidate_risk": torch.tensor([[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]]),
+            "candidate_probability": torch.tensor([[0.7, 0.2, 0.1], [0.6, 0.3, 0.1]]),
+            "action_risks": torch.tensor([[50, 100, 150, 200], [100, 150, 200, 250]], dtype=torch.int16),
+        },
+    )
+
+    frame = capture.policy_history
+    assert frame["shadow_available"].tolist() == [[True, True]]
+    assert frame["shadow_action"].tolist() == [[2, 0]]
+    np.testing.assert_allclose(frame["shadow_candidate_risk"], [[[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]]])
+    np.testing.assert_array_equal(frame["shadow_action_risks"], [[[50, 100, 150, 200], [100, 150, 200, 250]]])

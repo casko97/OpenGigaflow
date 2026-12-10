@@ -34,6 +34,11 @@ METRIC_LABELS = [
 ]
 
 PAYLOAD_CHUNK_RAW_BYTES = 3 * 1024 * 1024  # a multiple of 3: every <script> chunk is standalone base64
+REPLAY_PAYLOAD_ENCODING_IDENTITY = "identity"
+REPLAY_PAYLOAD_ENCODING_ZLIB = "zlib"
+REPLAY_PAYLOAD_INFO_PATTERN = re.compile(
+    rb'<script id="replay-payload-info" type="application/json">([^<]*)</script>'
+)
 OBS_QUANTIZE_FRAME_CHUNK = 64
 REPLAY_COMPRESSION_LEVEL = 1
 REPLAY_HEADER_PROBE_BYTES = 1 << 16
@@ -71,6 +76,13 @@ OPTIONAL_REPLAY_CHUNK_DTYPES = {
     "policy_mean": np.float32,
     "policy_std": np.float32,
     "policy_log_prob": np.float32,
+    "shadow_available": np.int16,
+    "shadow_action": np.int32,
+    "shadow_risk": np.float32,
+    "shadow_candidate_action": np.int32,
+    "shadow_candidate_risk": np.float32,
+    "shadow_candidate_probability": np.float32,
+    "shadow_action_risks": np.int16,
     "pool_partner": np.int16,
     "pool_lane": np.int16,
     "pool_boundary": np.int16,
@@ -287,6 +299,15 @@ def encode_interactive_replay(scenario, replay):
 def render_interactive_replay_zlib(replay_path, filename):
     """replay_path: a .replay.zlib, or a rendered page whose embedded payload is rendered again."""
     compressed_payload = read_replay_source(replay_path)
+    header, _ = read_replay_zlib(replay_path, chunk_names=("agent_f32",))
+    # Firefox can leave a worker's DecompressionStream pending for Q-matrix pages.
+    # The int16 Q representation keeps these pages small enough to embed directly.
+    if "shadow_action_risks" in header["chunks"]:
+        payload_encoding = REPLAY_PAYLOAD_ENCODING_IDENTITY
+        payload = zlib.decompress(compressed_payload)
+    else:
+        payload_encoding = REPLAY_PAYLOAD_ENCODING_ZLIB
+        payload = compressed_payload
     html_template = """
 <!DOCTYPE html>
 <html data-theme="light">
@@ -349,6 +370,7 @@ def render_interactive_replay_zlib(replay_path, filename):
         .heat-cell { position:relative; display:flex; align-items:center; justify-content:center; height:25px; border-radius:4px; border:1px solid rgba(255,255,255,.10); font-family:var(--mono); font-size:9px; font-weight:700; font-variant-numeric:tabular-nums; box-shadow:inset 0 1px 0 rgba(255,255,255,.14); overflow:hidden; }
         .heat-cell.selected { z-index:1; outline:2px solid #fff; outline-offset:1px; box-shadow:0 0 0 3px var(--accent),0 0 18px rgba(124,188,255,.72),inset 0 0 0 1px rgba(13,20,32,.55); transform:scale(1.04); }
         .heat-cell.selected::after { content:''; position:absolute; top:3px; right:3px; width:5px; height:5px; border-radius:50%; background:#fff; box-shadow:0 0 0 1px rgba(13,20,32,.75); }
+        .heat-cell.shadow { z-index:2; outline:2px solid #33d17a; outline-offset:1px; box-shadow:0 0 0 3px rgba(51,209,122,.35),inset 0 0 0 1px rgba(13,20,32,.55); }
         .heat-lab { display:flex; align-items:center; justify-content:center; height:19px; font-family:var(--mono); font-size:9px; color:#c8d1e0; }
         .heat-cap { grid-column:1 / -1; color:var(--muted); font-size:9.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
         #warn-row { display:none; flex-wrap:wrap; gap:6px; margin-top:10px; }
@@ -507,6 +529,8 @@ __PAYLOAD_CHUNKS__
         async function decodeReplayPayload() {
             const nodes = Array.from(document.querySelectorAll('.payload-chunk'));
             if (!nodes.length) throw new Error('Missing replay payload');
+            const payloadInfo = document.getElementById('replay-payload-info');
+            const payloadEncoding = payloadInfo ? JSON.parse(payloadInfo.textContent).encoding : 'zlib';
             const workerCode = `
 let parts = [];
 function decodeBase64(encoded) {
@@ -524,8 +548,10 @@ self.onmessage = async event => {
     }
     if (message.type === 'end') {
         try {
-            const stream = new DecompressionStream('deflate');
-            const buffer = await new Response(new Blob(parts).stream().pipeThrough(stream)).arrayBuffer();
+            const blob = new Blob(parts);
+            const buffer = message.encoding === 'identity'
+                ? await blob.arrayBuffer()
+                : await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
             parts = null;
             self.postMessage({type:'done', buffer:buffer}, [buffer]);
         } catch (error) {
@@ -546,8 +572,8 @@ self.onmessage = async event => {
                 }
                 function sendNext() {
                     if (chunkIdx >= nodes.length) {
-                        loadText.textContent = 'Inflating replay...';
-                        worker.postMessage({type:'end'});
+                        loadText.textContent = payloadEncoding === 'identity' ? 'Assembling replay...' : 'Inflating replay...';
+                        worker.postMessage({type:'end', encoding:payloadEncoding});
                         return;
                     }
                     const node = nodes[chunkIdx];
@@ -912,6 +938,8 @@ self.onmessage = async event => {
         }
         const POOL_STOPS = [[56,189,248],[34,197,94],[250,204,21],[239,68,68]];
         const HEAT_STOPS = [[40,48,62],[36,99,196],[77,196,255],[235,248,255]];
+        const SAFETY_Q_STOPS = [[32,112,66],[102,177,62],[255,205,55],[214,72,72]];
+        const SAFETY_Q_REPLAY_SCALE = 0.002;
         function rampColor(stops, t) { t = t < 0 ? 0 : (t > 1 ? 1 : t); const f = t * (stops.length - 1), i = Math.floor(f), k = f - i, a = stops[i], b = stops[Math.min(i + 1, stops.length - 1)]; return `rgb(${Math.round(a[0]+(b[0]-a[0])*k)},${Math.round(a[1]+(b[1]-a[1])*k)},${Math.round(a[2]+(b[2]-a[2])*k)})`; }
         function drawPoolLegend(maxN) { const w = 116*dpr, h = 9*dpr, x = obsC.width - w - 12*dpr, y = obsC.height - 20*dpr, grad = obsCtx.createLinearGradient(x, 0, x+w, 0); for (let i=0;i<=10;i++) grad.addColorStop(i/10, rampColor(POOL_STOPS, i/10)); obsCtx.fillStyle = grad; obsCtx.fillRect(x, y, w, h); obsCtx.strokeStyle = "rgba(0,0,0,.45)"; obsCtx.lineWidth = dpr; obsCtx.strokeRect(x, y, w, h); obsCtx.fillStyle = "#111"; obsCtx.font = `bold ${9.5*dpr}px system-ui`; obsCtx.textAlign = "left"; obsCtx.fillText("pool wins  1", x, y - 4*dpr); obsCtx.textAlign = "right"; obsCtx.fillText(maxN, x+w, y - 4*dpr); }
         const LIMIT_PILL_STYLES = {same: ["rgba(255,255,255,.55)", "rgba(0,0,0,.2)", "#444"], differs: ["rgba(255,237,213,.6)", "rgba(194,65,12,.8)", "#9a3412"], ego: ["rgba(255,255,255,.95)", "rgba(0,0,0,.45)", "#111"]};
@@ -1049,14 +1077,25 @@ self.onmessage = async event => {
             if (discrete) {
                 // Probability heatmap over the 2D action grid (rows x cols), index i = row * cols.length + col.
                 const rows = JLONG, cols = JLAT;
-                html += `<div class="heat" style="grid-template-columns:auto repeat(${cols.length},1fr)">`;
-                html += '<div class="heat-lab"></div>' + cols.map(v=>`<div class="heat-lab">${v.toFixed(1)}</div>`).join('');
-                for (let r=0;r<rows.length;r++) { html += `<div class="heat-lab">${rows[r].toFixed(1)}</div>`; for (let cI=0;cI<cols.length;cI++) html += '<div class="heat-cell"></div>'; }
-                html += '</div><div class="heat-cap">jerk_long &#8595; / jerk_lat &#8594;</div>';
+                const heatGrid = cellClass => {
+                    let grid = `<div class="heat" style="grid-template-columns:auto repeat(${cols.length},1fr)">`;
+                    grid += '<div class="heat-lab"></div>' + cols.map(v=>`<div class="heat-lab">${v.toFixed(1)}</div>`).join('');
+                    for (let r=0;r<rows.length;r++) { grid += `<div class="heat-lab">${rows[r].toFixed(1)}</div>`; for (let cI=0;cI<cols.length;cI++) grid += `<div class="heat-cell ${cellClass}"></div>`; }
+                    return grid + '</div>';
+                };
+                html += heatGrid('policy-heat-cell') + '<div class="heat-cap">policy probability · jerk_long &#8595; / jerk_lat &#8594;</div>';
+                if (C.shadow_action_risks) {
+                    html += heatGrid('safety-q-heat-cell') + '<div class="heat-cap">safety critic Q-risk · green lower / red higher (per-step scale)</div>';
+                }
                 if (C.action_index && actionDims === 2) {
                     // continuous env driven by the distribution mean: the grid highlights the argmax, these are the executed values
                     labels = ["jerk_long","jerk_lat"];
                     labels.forEach(l => html += `<div class="item"><span class="name">executed ${l} (mean)</span><span class="num pol-act">-</span></div>`);
+                }
+                if (C.shadow_available) {
+                    html += '<div class="item"><span class="name">shadow action</span><span class="num" data-pol="shadow-action">-</span></div>';
+                    html += '<div class="item"><span class="name">shadow Q risk</span><span class="num" data-pol="shadow-risk">-</span></div>';
+                    html += '<div class="item"><span class="name">shadow candidates</span><span class="num" data-pol="shadow-candidates">-</span></div>';
                 }
             } else {
                 labels = H.action_type === "continuous" ? ["jerk_long","jerk_lat"] : Array.from({length:actionDims}, (_,i)=>`p${i}`);
@@ -1069,11 +1108,15 @@ self.onmessage = async event => {
                 rewardCells: [...rg.querySelectorAll('.num')],
                 coefCells: [...kg.querySelectorAll('.num')],
                 polV: pol.querySelector('[data-pol=v]'), polE: pol.querySelector('[data-pol=e]'),
-                heat: [...pol.querySelectorAll('.heat-cell')],
+                heat: [...pol.querySelectorAll('.policy-heat-cell')],
+                safetyQHeat: [...pol.querySelectorAll('.safety-q-heat-cell')],
                 acts: [...pol.querySelectorAll('.pol-act')], means: [...pol.querySelectorAll('.pol-mean')], stds: [...pol.querySelectorAll('.pol-std')],
                 egoObs: [...eg.querySelectorAll('.num')],
                 condObs: [...cg.querySelectorAll('.num')],
                 polLp: pol.querySelector('[data-pol=lp]'),
+                shadowAction: pol.querySelector('[data-pol=shadow-action]'),
+                shadowRisk: pol.querySelector('[data-pol=shadow-risk]'),
+                shadowCandidates: pol.querySelector('[data-pol=shadow-candidates]'),
                 discrete, actionDims,
             };
         }
@@ -1094,7 +1137,51 @@ self.onmessage = async event => {
                     cell.textContent = prob >= 0.04 || i === selected ? Math.round(prob*100) + '%' : '';
                     cell.style.color = t > 0.6 ? '#0d1420' : '#c4cddc';
                     cell.classList.toggle('selected', i===selected);
+                    cell.classList.remove('shadow');
                     cell.title = (prob*100).toFixed(1)+'%';
+                }
+                if (refs.shadowAction) {
+                    const available = C.shadow_available[s] !== 0;
+                    if (!available) {
+                        refs.shadowAction.textContent = 'unavailable';
+                        refs.shadowRisk.textContent = '-';
+                        refs.shadowCandidates.textContent = '-';
+                    } else {
+                        const shadow = C.shadow_action[s], shadowRisk = C.shadow_risk[s];
+                        const actionName = index => `a${index} (${JLONG[Math.floor(index/JLAT.length)].toFixed(1)}, ${JLAT[index%JLAT.length].toFixed(1)})`;
+                        refs.shadowAction.textContent = actionName(shadow) + (shadow === selected ? ' (executed)' : ' (shadow only)');
+                        refs.shadowRisk.textContent = shadowRisk.toFixed(3);
+                        const candidateCount = H.chunks.shadow_candidate_action.shape[2];
+                        const candidateBase = s * candidateCount;
+                        const candidates = [];
+                        for (let i=0;i<candidateCount;i++) {
+                            const candidate = C.shadow_candidate_action[candidateBase+i];
+                            const probability = C.shadow_candidate_probability[candidateBase+i];
+                            const risk = C.shadow_candidate_risk[candidateBase+i];
+                            candidates.push(`${actionName(candidate)}: p=${(100*probability).toFixed(1)}%, Q=${risk.toFixed(3)}`);
+                        }
+                        refs.shadowCandidates.textContent = candidates.join(' | ');
+                        if (shadow >= 0 && shadow < n) {
+                            refs.heat[shadow].classList.add('shadow');
+                            refs.heat[shadow].title += `; shadow Q=${shadowRisk.toFixed(3)}`;
+                        }
+                    }
+                }
+                if (refs.safetyQHeat.length) {
+                    const qBase = s * n, qValues = C.shadow_action_risks;
+                    let minQ = Infinity, maxQ = -Infinity;
+                    for (let i=0;i<n;i++) { const risk = qValues[qBase+i] * SAFETY_Q_REPLAY_SCALE; minQ = Math.min(minQ, risk); maxQ = Math.max(maxQ, risk); }
+                    const qRange = Math.max(maxQ - minQ, 1e-6);
+                    const shadow = C.shadow_available[s] !== 0 ? C.shadow_action[s] : -1;
+                    for (let i=0;i<n;i++) {
+                        const risk = qValues[qBase+i] * SAFETY_Q_REPLAY_SCALE, cell = refs.safetyQHeat[i], t = (risk - minQ) / qRange;
+                        cell.style.background = rampColor(SAFETY_Q_STOPS, t);
+                        cell.textContent = risk.toFixed(3);
+                        cell.style.color = t > 0.55 ? '#20110d' : '#edf8ee';
+                        cell.classList.toggle('selected', i===selected);
+                        cell.classList.toggle('shadow', i===shadow);
+                        cell.title = `Q-risk=${risk.toFixed(5)}; relative range ${minQ.toFixed(5)}–${maxQ.toFixed(5)}`;
+                    }
                 }
                 for (let i=0;i<refs.acts.length;i++) {
                     const clip = C.clipped_action[ab+i];
@@ -1330,11 +1417,16 @@ self.onmessage = async event => {
     # Streamed per chunk: a whole-page string would be several copies of a multi-hundred-MB payload
     with open(filename, "w") as f:
         f.write(html_head)
-        for chunk_start in range(0, len(compressed_payload), PAYLOAD_CHUNK_RAW_BYTES):
+        f.write(
+            '    <script id="replay-payload-info" type="application/json">'
+            + json.dumps({"encoding": payload_encoding}, separators=(",", ":"))
+            + "</script>\n"
+        )
+        for chunk_start in range(0, len(payload), PAYLOAD_CHUNK_RAW_BYTES):
             if chunk_start:
                 f.write("\n")
             f.write('    <script type="application/octet-stream" class="payload-chunk">')
-            raw_chunk = compressed_payload[chunk_start : chunk_start + PAYLOAD_CHUNK_RAW_BYTES]
+            raw_chunk = payload[chunk_start : chunk_start + PAYLOAD_CHUNK_RAW_BYTES]
             f.write(base64.b64encode(raw_chunk).decode("ascii"))
             f.write("</script>")
         f.write(html_tail)
@@ -1356,7 +1448,16 @@ def read_replay_source(path):
     chunks = PAYLOAD_CHUNK_PATTERN.findall(data)
     if not chunks:
         raise ValueError(f"{path}: no replay payload chunks in the page")
-    return b"".join(base64.b64decode(chunk) for chunk in chunks)
+    payload = b"".join(base64.b64decode(chunk) for chunk in chunks)
+    payload_info = REPLAY_PAYLOAD_INFO_PATTERN.search(data)
+    if payload_info is None:
+        return payload  # Pages rendered before the encoding marker always embed zlib.
+    encoding = json.loads(payload_info.group(1))["encoding"]
+    if encoding == REPLAY_PAYLOAD_ENCODING_ZLIB:
+        return payload
+    if encoding == REPLAY_PAYLOAD_ENCODING_IDENTITY:
+        return zlib.compress(payload, level=REPLAY_COMPRESSION_LEVEL)
+    raise ValueError(f"{path}: unsupported replay payload encoding {encoding!r}")
 
 
 def replay_step_link(step, seconds=None):

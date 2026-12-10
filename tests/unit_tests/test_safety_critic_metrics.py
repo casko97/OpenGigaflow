@@ -75,6 +75,12 @@ def test_analyze_trace_reports_action_q_policy_choice_diagnostics():
             "lowest_risk_action": np.array([2, 0, 0]),
             "policy_action_risk_rank": np.array([1, 3, 2]),
             "policy_action_excess_risk": np.array([0.0, 0.4, 0.0]),
+            "shadow_available": np.array([True, True, True]),
+            "shadow_action": np.array([2, 0, 0]),
+            "shadow_risk": np.array([0.2, 0.1, 0.3]),
+            "shadow_candidate_action": np.array([[2, 1, 0], [1, 0, 2], [0, 2, 1]]),
+            "shadow_candidate_risk": np.array([[0.2, 0.3, 0.4], [0.4, 0.1, 0.5], [0.3, 0.4, 0.5]]),
+            "shadow_candidate_probability": np.array([[0.7, 0.2, 0.1], [0.6, 0.3, 0.1], [0.5, 0.3, 0.2]]),
         },
         dt_seconds=1.0,
     )
@@ -87,6 +93,15 @@ def test_analyze_trace_reports_action_q_policy_choice_diagnostics():
         "median_policy_action_risk_rank": 2.0,
         "mean_policy_action_excess_risk": pytest.approx(2 / 15),
         "median_policy_action_excess_risk": 0.0,
+        "shadow_selector": {
+            "available": True,
+            "transition_count": 3,
+            "candidate_count": 3,
+            "override_fraction": pytest.approx(1 / 3),
+            "mean_risk_reduction": pytest.approx(0.1),
+            "median_risk_reduction": 0.0,
+            "mean_candidate_probability_mass": 1.0,
+        },
     }
 
 

@@ -35,6 +35,7 @@ model_path="${run_dir}/final_model.pt"
 num_scenarios=${NUM_SCENARIOS:-250}
 eval_agents=${EVAL_AGENTS:-64}
 eval_workers=${EVAL_WORKERS:-2}
+render_scenarios=${RENDER_SCENARIOS:-false}
 dt_seconds=${DT_SECONDS:-0.0667}
 alert_rate=${ALERT_RATE:-0.05}
 risk_threshold=${RISK_THRESHOLD:-}
@@ -49,6 +50,7 @@ trace_path="${run_dir}/${output_dir_name}/${benchmark}/${output_subdir}/safety_c
 [[ "$num_scenarios" =~ ^[1-9][0-9]*$ ]] || { echo "NUM_SCENARIOS must be a positive integer" >&2; exit 2; }
 [[ "$eval_agents" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_AGENTS must be a positive integer" >&2; exit 2; }
 [[ "$eval_workers" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_WORKERS must be a positive integer" >&2; exit 2; }
+[[ "$render_scenarios" == "true" || "$render_scenarios" == "false" ]] || { echo "RENDER_SCENARIOS must be true or false" >&2; exit 2; }
 if [[ -n "$risk_threshold" && ! "$risk_threshold" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
     echo "RISK_THRESHOLD must be a non-negative decimal" >&2
     exit 2
@@ -81,6 +83,7 @@ python -m opengigaflow.rl eval "$benchmark" \
     "eval.dt=${eval_dt}" \
     "eval.output_dir_name=${output_dir_name}" \
     "eval.output_subdir=${output_subdir}" \
+    "eval.render_scenarios=${render_scenarios}" \
     "eval.render_filter=null" \
     "eval.capture_observations=false"
 

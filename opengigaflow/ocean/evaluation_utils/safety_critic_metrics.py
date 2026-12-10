@@ -276,7 +276,8 @@ def action_q_diagnostics(trace):
     available = np.asarray(trace["action_q_available"], dtype=np.bool_)
     if not available.any():
         return {"available": False}
-    policy_actions = np.asarray(trace["policy_action"])[available]
+    all_policy_actions = np.asarray(trace["policy_action"])
+    policy_actions = all_policy_actions[available]
     lowest_risk_actions = np.asarray(trace["lowest_risk_action"])[available]
     ranks = np.asarray(trace["policy_action_risk_rank"])[available]
     excess_risks = np.asarray(trace["policy_action_excess_risk"], dtype=np.float64)[available]
@@ -284,7 +285,7 @@ def action_q_diagnostics(trace):
         raise ValueError("action-Q trace ranks must be positive")
     if not np.isfinite(excess_risks).all() or np.any(excess_risks < 0.0):
         raise ValueError("action-Q trace excess risks must be finite and non-negative")
-    return {
+    report = {
         "available": True,
         "transition_count": int(available.sum()),
         "policy_selects_lowest_risk_fraction": float((excess_risks == 0.0).mean()),
@@ -293,6 +294,46 @@ def action_q_diagnostics(trace):
         "mean_policy_action_excess_risk": float(excess_risks.mean()),
         "median_policy_action_excess_risk": float(np.median(excess_risks)),
     }
+    shadow_keys = (
+        "shadow_available",
+        "shadow_action",
+        "shadow_risk",
+        "shadow_candidate_action",
+        "shadow_candidate_risk",
+        "shadow_candidate_probability",
+    )
+    if any(key not in trace for key in shadow_keys):
+        report["shadow_selector"] = {"available": False}
+        return report
+
+    shadow_available = np.asarray(trace["shadow_available"], dtype=np.bool_) & available
+    if not shadow_available.any():
+        report["shadow_selector"] = {"available": False}
+        return report
+    shadow_actions = np.asarray(trace["shadow_action"])[shadow_available]
+    shadow_risks = np.asarray(trace["shadow_risk"], dtype=np.float64)[shadow_available]
+    candidate_actions = np.asarray(trace["shadow_candidate_action"])[shadow_available]
+    candidate_risks = np.asarray(trace["shadow_candidate_risk"], dtype=np.float64)[shadow_available]
+    candidate_probabilities = np.asarray(trace["shadow_candidate_probability"], dtype=np.float64)[shadow_available]
+    if candidate_actions.ndim != 2 or candidate_risks.shape != candidate_actions.shape:
+        raise ValueError("shadow candidate actions and risks must have shape [transition, candidate]")
+    if candidate_probabilities.shape != candidate_actions.shape:
+        raise ValueError("shadow candidate probabilities must match shadow candidate actions")
+    if not np.isfinite(shadow_risks).all() or not np.isfinite(candidate_risks).all():
+        raise ValueError("shadow risks must be finite")
+    if not np.isfinite(candidate_probabilities).all() or np.any(candidate_probabilities < 0.0):
+        raise ValueError("shadow candidate probabilities must be finite and non-negative")
+    policy_risks = np.asarray(trace["prediction"], dtype=np.float64)[shadow_available]
+    report["shadow_selector"] = {
+        "available": True,
+        "transition_count": int(shadow_available.sum()),
+        "candidate_count": int(candidate_actions.shape[1]),
+        "override_fraction": float((shadow_actions != all_policy_actions[shadow_available]).mean()),
+        "mean_risk_reduction": float((policy_risks - shadow_risks).mean()),
+        "median_risk_reduction": float(np.median(policy_risks - shadow_risks)),
+        "mean_candidate_probability_mass": float(candidate_probabilities.sum(axis=1).mean()),
+    }
+    return report
 
 
 def evaluate_active_hazard_threshold(trace, dt_seconds, threshold, horizon_seconds=1.5):

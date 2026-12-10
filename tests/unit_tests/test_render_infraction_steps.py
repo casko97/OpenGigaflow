@@ -62,6 +62,44 @@ def test_read_replay_zlib_chunk_subset_matches_full_read(tmp_path):
     assert chunks_full["agent_f32"].nbytes > viz.REPLAY_HEADER_PROBE_BYTES
 
 
+def test_interactive_replay_keeps_the_shadow_action_overlay(tmp_path):
+    path = tmp_path / "shadow_actions.replay.zlib"
+    replay = _replay(_straight_ego_xy())
+    replay["policy_probs"] = np.full((FRAMES, 1, 12), 1.0 / 12.0, dtype=np.float32)
+    replay["action_index"] = np.full((FRAMES, 1), 2, dtype=np.int32)
+    replay["shadow_available"] = np.ones((FRAMES, 1), dtype=np.int16)
+    replay["shadow_action"] = np.full((FRAMES, 1), 1, dtype=np.int32)
+    replay["shadow_risk"] = np.full((FRAMES, 1), 0.25, dtype=np.float32)
+    replay["shadow_candidate_action"] = np.tile(np.array([[[2, 1, 0]]], dtype=np.int32), (FRAMES, 1, 1))
+    replay["shadow_candidate_risk"] = np.tile(np.array([[[0.4, 0.25, 0.5]]], dtype=np.float32), (FRAMES, 1, 1))
+    replay["shadow_candidate_probability"] = np.tile(
+        np.array([[[0.6, 0.3, 0.1]]], dtype=np.float32), (FRAMES, 1, 1)
+    )
+    replay["shadow_action_risks"] = np.tile(np.arange(12, dtype=np.int16).reshape(1, 1, 12), (FRAMES, 1, 1))
+
+    viz.save_interactive_replay_zlib({}, replay, str(path))
+    header, chunks = viz.read_replay_zlib(path)
+
+    assert header["chunks"]["shadow_candidate_action"]["shape"] == [FRAMES, 1, 3]
+    assert header["chunks"]["shadow_action_risks"]["shape"] == [FRAMES, 1, 12]
+    assert chunks["shadow_action"][0, 0] == 1
+    np.testing.assert_allclose(chunks["shadow_candidate_probability"][0, 0], [0.6, 0.3, 0.1])
+    np.testing.assert_array_equal(chunks["shadow_action_risks"][0, 0], np.arange(12, dtype=np.int16))
+
+    page = tmp_path / "shadow_actions.html"
+    viz.render_interactive_replay_zlib(str(path), str(page))
+    rendered_html = page.read_text()
+    assert '"encoding":"identity"' in rendered_html
+    assert "Assembling replay..." in rendered_html
+    assert "shadow action" in rendered_html
+    assert "shadow candidates" in rendered_html
+    assert "shadow Q=" in rendered_html
+    assert "safety critic Q-risk" in rendered_html
+    page_header, page_chunks = viz.read_replay_zlib(page, chunk_names=("shadow_action_risks",))
+    assert "shadow_action_risks" in page_header["chunks"]
+    np.testing.assert_array_equal(page_chunks["shadow_action_risks"][0, 0], np.arange(12, dtype=np.int16))
+
+
 def test_carla_infractions_are_placed_at_the_nearest_ego_frame(tmp_path):
     path = tmp_path / "route.replay.zlib"
     viz.save_interactive_replay_zlib({}, _replay(_straight_ego_xy()), str(path))

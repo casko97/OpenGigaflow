@@ -129,6 +129,12 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         lowest_risk_actions=torch.tensor([2, 0]).numpy(),
         policy_action_ranks=torch.tensor([1, 3]).numpy(),
         policy_action_excess_costs=torch.tensor([0.0, 0.4]).numpy(),
+        shadow_available=torch.tensor([True, True]).numpy(),
+        shadow_actions=torch.tensor([2, 0]).numpy(),
+        shadow_risks=torch.tensor([0.0, 0.2]).numpy(),
+        shadow_candidate_actions=torch.tensor([[2, 1, 0], [0, 1, 2]]).numpy(),
+        shadow_candidate_risks=torch.tensor([[0.0, 0.2, 0.4], [0.2, 0.4, 0.6]]).numpy(),
+        shadow_candidate_probabilities=torch.tensor([[0.7, 0.2, 0.1], [0.6, 0.3, 0.1]]).numpy(),
     )
     trace_path = tmp_path / "safety_critic_trace.npz"
 
@@ -149,3 +155,9 @@ def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
         assert trace_file["lowest_risk_action"].tolist() == [2, 0]
         assert trace_file["policy_action_risk_rank"].tolist() == [1, 3]
         np.testing.assert_allclose(trace_file["policy_action_excess_risk"], [0.0, 0.4])
+        assert trace_file["shadow_available"].tolist() == [True, True]
+        assert trace_file["shadow_action"].tolist() == [2, 0]
+        np.testing.assert_allclose(trace_file["shadow_risk"], [0.0, 0.2])
+        assert trace_file["shadow_candidate_action"].tolist() == [[2, 1, 0], [0, 1, 2]]
+        np.testing.assert_allclose(trace_file["shadow_candidate_risk"], [[0.0, 0.2, 0.4], [0.2, 0.4, 0.6]])
+        np.testing.assert_allclose(trace_file["shadow_candidate_probability"], [[0.7, 0.2, 0.1], [0.6, 0.3, 0.1]])

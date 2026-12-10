@@ -768,6 +768,17 @@ static int my_init(Drive *env, PyObject *kwargs) {
     env->obs_slots_partners_n = (int) unpack(kwargs, "obs_slots_partners_n");
     env->obs_slots_traffic_controls_n = (int) unpack(kwargs, "obs_slots_traffic_controls_n");
     env->obs_traffic_light_yellow_remaining = (int) unpack(kwargs, "obs_traffic_light_yellow_remaining");
+    env->obs_ego_control_limits = (int) unpack(kwargs, "obs_ego_control_limits");
+    env->obs_ego_trailer_state = (int) unpack(kwargs, "obs_ego_trailer_state");
+    if (PyErr_Occurred()) {
+        return -1;
+    }
+    bool ego_obs_flags_valid = (env->obs_ego_control_limits == 0 || env->obs_ego_control_limits == 1)
+        && (env->obs_ego_trailer_state == 0 || env->obs_ego_trailer_state == 1);
+    if (!ego_obs_flags_valid) {
+        PyErr_SetString(PyExc_ValueError, "obs_ego_control_limits and obs_ego_trailer_state must be 0 or 1");
+        return -1;
+    }
     env->traffic_lights_enabled = (bool) unpack(kwargs, "traffic_lights_enabled");
     env->stop_signs_enabled = (bool) unpack(kwargs, "stop_signs_enabled");
     env->obs_lane_stride = (int) unpack(kwargs, "obs_lane_stride");

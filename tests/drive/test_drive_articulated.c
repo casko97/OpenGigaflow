@@ -338,6 +338,60 @@ static int test_static_list_holds_only_attached_trailers(void) {
     return 0;
 }
 
+static void set_heading(Agent *agent, float heading_rad, float prev_heading_rad) {
+    agent->sim_heading = heading_rad;
+    agent->cos_heading = cosf(heading_rad);
+    agent->sin_heading = sinf(heading_rad);
+    agent->prev_cos_heading = cosf(prev_heading_rad);
+    agent->prev_sin_heading = sinf(prev_heading_rad);
+}
+
+static int test_ego_trailer_obs_after_control_limit_block(void) {
+    srand(67);
+    Drive env = drive_test_env_config(drive_carla_map(), SIMULATION_MODE_GIGAFLOW, 1, 0);
+    env.vehicle_types[GENERIC_VEHICLE_TYPE_IDX].weight = 0.0f;
+    drive_test_add_rig_type(&env, 1.0f);
+    env.obs_ego_control_limits = 1;
+    env.obs_ego_trailer_state = 1;
+    allocate(&env);
+    c_reset(&env);
+    Agent *tractor = &env.agents[env.active_agent_indices[0]];
+    EXPECT_EQ_INT(tractor->rig_role, RIG_ROLE_TRACTOR);
+    Agent *trailer = &env.agents[tractor->rig_partner_idx];
+    const float *trailer_obs = &env.observations[EGO_FEATURES + EGO_CONTROL_LIMIT_FEATURES];
+    EXPECT_NEAR(trailer_obs[0], 1.0f, 0.0f);
+    EXPECT_NEAR(trailer_obs[1], trailer->sim_length / env.obs_norm_veh_length_m, 1e-6f);
+    EXPECT_NEAR(trailer_obs[2], tractor->hitch_offset_m / env.obs_norm_veh_length_m, 1e-6f);
+    EXPECT_NEAR(trailer_obs[3], trailer->hitch_to_axle_m / env.obs_norm_veh_length_m, 1e-6f);
+    EXPECT_NEAR(trailer_obs[4], 0.0f, 1e-5f);
+    EXPECT_NEAR(trailer_obs[5], 0.0f, 1e-5f);
+
+    float tractor_heading_rad = tractor->sim_heading;
+    set_heading(tractor, tractor_heading_rad, tractor_heading_rad);
+    set_heading(trailer, tractor_heading_rad + 0.3f, tractor_heading_rad + 0.27f);
+    compute_observations(&env);
+    EXPECT_NEAR(trailer_obs[4], 0.3f / env.max_articulation_angle_rad, 1e-5f);
+    EXPECT_NEAR(trailer_obs[5], 0.03f / env.dt / OBS_NORM_ARTICULATION_RATE_RADPS, 1e-4f);
+    free_allocated(&env);
+    return 0;
+}
+
+static int test_single_body_ego_observes_zero_trailer_block(void) {
+    srand(71);
+    Drive env = drive_test_env_config(drive_carla_map(), SIMULATION_MODE_GIGAFLOW, 2, 0);
+    env.obs_ego_trailer_state = 1;
+    allocate(&env);
+    c_reset(&env);
+    int obs_size = compute_observation_size(&env);
+    for (int i = 0; i < env.active_agent_count; i++) {
+        for (int column = 0; column < EGO_TRAILER_FEATURES; column++) {
+            EXPECT_NEAR(env.observations[i * obs_size + EGO_FEATURES + column], 0.0f, 0.0f);
+        }
+    }
+    free_allocated(&env);
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     RUN_TEST(test_attached_trailer_is_aligned_behind_hitch);
@@ -353,5 +407,7 @@ int main(void) {
     RUN_TEST(test_failed_rig_spawn_leaves_trailer_invalid);
     RUN_TEST(test_no_rigs_when_rig_weight_is_zero);
     RUN_TEST(test_static_list_holds_only_attached_trailers);
+    RUN_TEST(test_ego_trailer_obs_after_control_limit_block);
+    RUN_TEST(test_single_body_ego_observes_zero_trailer_block);
     return test_summary(failures);
 }

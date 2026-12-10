@@ -1117,6 +1117,8 @@ PyMODINIT_FUNC PyInit_binding(void) {
     PyModule_AddIntConstant(m, "TRAFFIC_CONTROL_STATE_RED", TRAFFIC_CONTROL_STATE_RED);
     PyModule_AddIntConstant(m, "TRAFFIC_CONTROL_STATE_YELLOW", TRAFFIC_CONTROL_STATE_YELLOW);
     PyModule_AddIntConstant(m, "EGO_FEATURES", EGO_FEATURES);
+    PyModule_AddIntConstant(m, "EGO_CONTROL_LIMIT_FEATURES", EGO_CONTROL_LIMIT_FEATURES);
+    PyModule_AddIntConstant(m, "EGO_TRAILER_FEATURES", EGO_TRAILER_FEATURES);
     PyModule_AddIntConstant(m, "GOAL_FEATURES", GOAL_FEATURES);
     PyModule_AddIntConstant(m, "MAX_GOALS", MAX_GOALS);
     PyModule_AddIntConstant(m, "AGENT_F32_FIELDS", AGENT_F32_FIELDS);

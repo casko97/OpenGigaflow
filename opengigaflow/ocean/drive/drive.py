@@ -205,6 +205,8 @@ class Drive(opengigaflow.VecEnv):
         obs_slots_partners_n=16,
         obs_slots_traffic_controls_n=4,
         obs_traffic_light_yellow_remaining=False,
+        obs_ego_control_limits=False,
+        obs_ego_trailer_state=False,
         traffic_lights_enabled=True,
         stop_signs_enabled=False,
         starting_map=0,
@@ -397,7 +399,11 @@ class Drive(opengigaflow.VecEnv):
         if "pdm" in (sdc_controller, non_sdc_controller) and simulation_mode == "gigaflow" and goal_source != "route":
             raise ValueError("the pdm controller follows the agent's route: gigaflow needs goal_source 'route'")
 
-        self.ego_features = binding.EGO_FEATURES
+        self.ego_features = (
+            binding.EGO_FEATURES
+            + (binding.EGO_CONTROL_LIMIT_FEATURES if obs_ego_control_limits else 0)
+            + (binding.EGO_TRAILER_FEATURES if obs_ego_trailer_state else 0)
+        )
 
         self.obs_slots_lane_n = obs_slots_lane_n
         self.obs_slots_boundary_n = obs_slots_boundary_n
@@ -409,6 +415,8 @@ class Drive(opengigaflow.VecEnv):
         self.stop_signs_enabled = stop_signs_enabled
         self.obs_slots_traffic_controls_n = obs_slots_traffic_controls_n
         self.obs_traffic_light_yellow_remaining = int(bool(obs_traffic_light_yellow_remaining))
+        self.obs_ego_control_limits = int(bool(obs_ego_control_limits))
+        self.obs_ego_trailer_state = int(bool(obs_ego_trailer_state))
         self.obs_norm_speed_mps = float(obs_norm_speed_mps)
         if not np.isfinite(self.obs_norm_speed_mps) or self.obs_norm_speed_mps <= 0.0:
             raise ValueError(f"obs_norm_speed_mps must be finite and > 0. Got: {obs_norm_speed_mps}")
@@ -658,6 +666,8 @@ class Drive(opengigaflow.VecEnv):
             "obs_slots_partners_n": self.obs_slots_partners_n,
             "obs_slots_traffic_controls_n": self.obs_slots_traffic_controls_n,
             "obs_traffic_light_yellow_remaining": self.obs_traffic_light_yellow_remaining,
+            "obs_ego_control_limits": self.obs_ego_control_limits,
+            "obs_ego_trailer_state": self.obs_ego_trailer_state,
             "traffic_lights_enabled": self.traffic_lights_enabled,
             "stop_signs_enabled": self.stop_signs_enabled,
             "dt": self.dt,

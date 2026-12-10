@@ -17,6 +17,34 @@ static int test_observation_size_formula(void) {
     env.reward_conditioning = 1;
     expected += NUM_REWARD_COEFS;
     EXPECT_EQ_INT(compute_observation_size(&env), expected);
+
+    env.obs_ego_control_limits = 1;
+    env.obs_ego_trailer_state = 1;
+    expected += EGO_CONTROL_LIMIT_FEATURES + EGO_TRAILER_FEATURES;
+    EXPECT_EQ_INT(compute_observation_size(&env), expected);
+    return 0;
+}
+
+static int test_ego_control_limit_obs(void) {
+    srand(23);
+    Drive env = drive_test_env_config(drive_carla_map(), SIMULATION_MODE_GIGAFLOW, 2, 0);
+    env.obs_ego_control_limits = 1;
+    allocate(&env);
+    c_reset(&env);
+    int obs_size = compute_observation_size(&env);
+    for (int column = 0; column < EGO_CONTROL_LIMIT_FEATURES; column++) {
+        EXPECT_NEAR(env.observations[EGO_FEATURES + column], 0.5f, 1e-6f);
+    }
+
+    Agent *ego = &env.agents[env.active_agent_indices[1]];
+    ego->limits.max_accel_mps2 = 3.0f * DEFAULT_CONTROL_LIMITS.max_accel_mps2;
+    ego->limits.max_brake_mps2 = 0.5f * DEFAULT_CONTROL_LIMITS.max_brake_mps2;
+    compute_observations(&env);
+    const float *ego_obs = &env.observations[obs_size];
+    EXPECT_NEAR(ego_obs[EGO_FEATURES], 1.0f, 1e-6f);
+    EXPECT_NEAR(ego_obs[EGO_FEATURES + 1], 0.25f, 1e-6f);
+    EXPECT_NEAR(ego_obs[EGO_FEATURES + 2], 0.5f, 1e-6f);
+    free_allocated(&env);
     return 0;
 }
 
@@ -505,6 +533,7 @@ int main(void) {
     RUN_TEST(test_lane_goal_distance_obs_unreachable_reads_far);
     RUN_TEST(test_lane_graph_distance_to_goal_sentinels);
     RUN_TEST(test_observation_size_formula);
+    RUN_TEST(test_ego_control_limit_obs);
     RUN_TEST(test_lane_speed_limit_column);
     RUN_TEST(test_observation_zero_fill_and_valid_counts);
     RUN_TEST(test_reward_terminal_components);

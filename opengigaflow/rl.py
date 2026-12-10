@@ -113,6 +113,8 @@ FINE_TUNE_ENV_KEYS = {
     "obs_slots_partners_n",
     "obs_slots_traffic_controls_n",
     "obs_traffic_light_yellow_remaining",
+    "obs_ego_control_limits",
+    "obs_ego_trailer_state",
     "traffic_lights_enabled",
     "stop_signs_enabled",
 }
@@ -1296,6 +1298,8 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
                 checkpoint_env = yaml_config["env"]
                 # a config saved before this obs column existed carries no key: that policy has no such column
                 args["env"]["obs_traffic_light_yellow_remaining"] = False
+                args["env"]["obs_ego_control_limits"] = False
+                args["env"]["obs_ego_trailer_state"] = False
                 args["env"].update({key: checkpoint_env[key] for key in checkpoint_env if key in FINE_TUNE_ENV_KEYS})
         else:
             print(

@@ -4,11 +4,13 @@ import copy
 
 import numpy as np
 import pytest
+import torch
 
 import opengigaflow
 from opengigaflow.config_schema import validate_opengigaflow_config
 from opengigaflow.ocean.drive import binding
 from opengigaflow.ocean.drive.drive import REPLAY_FRAME_KEYS, Drive
+from opengigaflow.ocean.torch import Drive as Policy
 from opengigaflow.rl import load_config
 
 MAP_DIR = "opengigaflow/resources/carla"
@@ -159,3 +161,26 @@ def test_replay_frames_link_trailers_to_their_tractors():
     assert np.unique(linked_tractors).size == linked_tractors.size
     assert np.all(agent_rows[linked_tractors, 3] == 1)
     assert np.all(tractor_indices[linked_tractors] == -1)
+
+
+def test_ego_obs_flags_extend_the_ego_block():
+    plain = Drive(**_kwargs(config_only=True))
+    limits = Drive(**_kwargs(obs_ego_control_limits=True, config_only=True))
+    both = Drive(**_kwargs(obs_ego_control_limits=True, obs_ego_trailer_state=True, config_only=True))
+    assert limits.ego_features == plain.ego_features + binding.EGO_CONTROL_LIMIT_FEATURES
+    assert both.ego_features == limits.ego_features + binding.EGO_TRAILER_FEATURES
+    assert both.num_obs - plain.num_obs == both.ego_features - plain.ego_features
+
+
+def test_policy_runs_on_the_extended_ego_block():
+    overrides = ["env.obs_ego_control_limits=true", "env.obs_ego_trailer_state=true"]
+    policy_config = load_config("opengigaflow", overrides=overrides)["policy"]
+    env = Drive(**_mixed_kwargs(obs_ego_control_limits=True, obs_ego_trailer_state=True))
+    observations, _ = env.reset(seed=5)
+    policy = Policy(env, **policy_config)
+    logits, value = policy(torch.from_numpy(observations))
+    env.close()
+    assert logits.shape[0] == value.shape[0] == AGENTS_PER_ENV
+    assert torch.isfinite(logits).all() and torch.isfinite(value).all()
+    trailer_columns = observations[:, binding.EGO_FEATURES + binding.EGO_CONTROL_LIMIT_FEATURES]
+    assert set(np.unique(trailer_columns)) == {0.0, 1.0}

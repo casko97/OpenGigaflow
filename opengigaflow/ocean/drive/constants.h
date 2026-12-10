@@ -310,6 +310,10 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 #define TRAFFIC_CONTROL_YELLOW_REMAINING_FEATURES 1 // before type/state when obs_traffic_light_yellow_remaining is set
 #define GOAL_FEATURES 3
 #define OBS_VALID_COUNT_FEATURES 4
+#define EGO_CONTROL_LIMIT_FEATURES 8 // after the EGO_FEATURES columns when obs_ego_control_limits is set
+#define EGO_TRAILER_FEATURES 6       // has trailer, length, hitch offset, hitch-to-axle, articulation angle, rate
+#define OBS_NORM_CONTROL_LIMIT_DEFAULT_MULTIPLE 2.0f // a limit at this multiple of its default observes as 1
+#define OBS_NORM_ARTICULATION_RATE_RADPS 1.0f
 // Heading deviation since last kept point that forces a keep when obs stride > 1 (~15 degrees).
 #define OBS_STRIDE_HEADING_THRESHOLD 0.2618f
 

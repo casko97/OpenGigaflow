@@ -101,6 +101,8 @@ class ObsReplayCapture:
             "obs_norm_road_seg_width_m": float(env.obs_norm_road_seg_width_m),
             "obs_norm_speed_mps": float(env.obs_norm_speed_mps),
             "obs_traffic_light_yellow_remaining": bool(env.obs_traffic_light_yellow_remaining),
+            "obs_ego_control_limits": bool(env.obs_ego_control_limits),
+            "obs_ego_trailer_state": bool(env.obs_ego_trailer_state),
         }
 
     def _check_layout(self, obs_dim):

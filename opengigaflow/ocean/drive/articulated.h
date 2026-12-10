@@ -3,6 +3,13 @@
 
 // trailer axle never slips sideways; the hitch is a fixed point on the tractor
 
+// trailer heading minus tractor heading, wrapped to (-pi, pi]
+static float articulation_angle_rad(float tractor_cos, float tractor_sin, float trailer_cos, float trailer_sin) {
+    return atan2f(
+        trailer_sin * tractor_cos - trailer_cos * tractor_sin,
+        trailer_cos * tractor_cos + trailer_sin * tractor_sin);
+}
+
 static void compute_hitch_point(
     const Agent *tractor,
     float cos_heading,

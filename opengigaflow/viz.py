@@ -35,6 +35,17 @@ METRIC_LABELS = [
 
 PAYLOAD_CHUNK_RAW_BYTES = 3 * 1024 * 1024  # a multiple of 3: every <script> chunk is standalone base64
 OBS_QUANTIZE_FRAME_CHUNK = 64
+EGO_CONTROL_LIMIT_LABELS = [
+    "max accel",
+    "max brake",
+    "max lat accel",
+    "max steer",
+    "max steer rate",
+    "max jerk accel",
+    "max jerk brake",
+    "max jerk lat",
+]
+EGO_TRAILER_LABELS = ["has trailer", "trailer length", "hitch offset", "hitch-axle", "articulation", "artic. rate"]
 REPLAY_COMPRESSION_LEVEL = 1
 REPLAY_HEADER_PROBE_BYTES = 1 << 16
 PAYLOAD_CHUNK_PATTERN = re.compile(
@@ -262,7 +273,11 @@ def encode_interactive_replay(scenario, replay):
         "num_goals": int(env_cfg["num_goals"]),
         "reward_conditioning": bool(env_cfg["reward_conditioning"]),
         "obs_slots_partners_n": int(env_cfg["obs_slots_partners_n"]),
-        "ego_dim": int(binding.EGO_FEATURES),
+        "ego_dim": int(binding.EGO_FEATURES)
+        + (int(binding.EGO_CONTROL_LIMIT_FEATURES) if env_cfg.get("obs_ego_control_limits") else 0)
+        + (int(binding.EGO_TRAILER_FEATURES) if env_cfg.get("obs_ego_trailer_state") else 0),
+        "ego_extra_labels": (EGO_CONTROL_LIMIT_LABELS if env_cfg.get("obs_ego_control_limits") else [])
+        + (EGO_TRAILER_LABELS if env_cfg.get("obs_ego_trailer_state") else []),
         "reward_coef_count": int(binding.NUM_REWARD_COEFS),
         "partner_features": int(binding.PARTNER_FEATURES) + int(binding.PARTNER_RELATIVE_VELOCITY_FEATURES),
         "lane_features": int(binding.LANE_FEATURES) + int(binding.LANE_SPEED_LIMIT_FEATURES),
@@ -1038,7 +1053,7 @@ self.onmessage = async event => {
             const [mg, rg, eg, cg, kg] = [
                 ['metrics-grid', null, true, METRIC_LABELS],
                 ['reward-grid', 'reward-header', C.rewards_f32, ["return (cum)","total (step)"].concat(REWARD_LABELS.slice(0, Math.max(0, F.rf - 1)))],
-                ['ego-obs-grid', 'ego-obs-header', C.obs, padLabels(EGO_OBS_LABELS, H.ego_dim, 'ego')],
+                ['ego-obs-grid', 'ego-obs-header', C.obs, padLabels(EGO_OBS_LABELS.concat(H.ego_extra_labels || []), H.ego_dim, 'ego')],
                 ['cond-obs-grid', 'cond-obs-header', C.obs && H.reward_conditioning, padLabels(EGO_COND_LABELS, H.reward_coef_count, 'coef')],
                 ['coef-grid', 'coef-header', C.coefs_f32, COEF_LABELS.slice(0, F.cf)],
             ].map(([gridId, headerId, shown, labels]) => {

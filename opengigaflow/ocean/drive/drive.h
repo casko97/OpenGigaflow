@@ -262,6 +262,8 @@ struct Drive {
     int obs_slots_partners_n;
     int obs_slots_traffic_controls_n;
     int obs_traffic_light_yellow_remaining; // row gains remaining yellow / traffic_light_yellow_max_s, clipped at 1
+    int obs_ego_control_limits;
+    int obs_ego_trailer_state;
     int traffic_lights_enabled;
     int stop_signs_enabled;
     int obs_lane_stride;
@@ -3692,8 +3694,13 @@ static inline int traffic_control_feature_count(const Drive *env) {
         + (env->obs_traffic_light_yellow_remaining ? TRAFFIC_CONTROL_YELLOW_REMAINING_FEATURES : 0);
 }
 
+static inline int ego_feature_count(const Drive *env) {
+    return EGO_FEATURES + (env->obs_ego_control_limits ? EGO_CONTROL_LIMIT_FEATURES : 0)
+        + (env->obs_ego_trailer_state ? EGO_TRAILER_FEATURES : 0);
+}
+
 static int compute_observation_size(Drive *env) {
-    return EGO_FEATURES + PARTNER_ROW_FEATURES * env->obs_slots_partners_n
+    return ego_feature_count(env) + PARTNER_ROW_FEATURES * env->obs_slots_partners_n
         + LANE_ROW_FEATURES * env->obs_slots_lane_kept + BOUNDARY_FEATURES * env->obs_slots_boundary_kept
         + traffic_control_feature_count(env) * env->obs_slots_traffic_controls_n + OBS_VALID_COUNT_FEATURES
         + env->reward_conditioning * NUM_REWARD_COEFS + env->num_goals * GOAL_FEATURES;
@@ -4605,6 +4612,47 @@ static void compute_rewards(Drive *env, int i) {
     }
 }
 
+static float control_limit_obs(float limit, float default_limit) {
+    return fminf(1.0f, limit / (OBS_NORM_CONTROL_LIMIT_DEFAULT_MULTIPLE * default_limit));
+}
+
+static int write_ego_control_limit_obs(const Agent *ego, float *obs, int obs_idx) {
+    const ControlLimits *limits = &ego->limits;
+    const ControlLimits *defaults = &DEFAULT_CONTROL_LIMITS;
+    obs[obs_idx++] = control_limit_obs(limits->max_accel_mps2, defaults->max_accel_mps2);
+    obs[obs_idx++] = control_limit_obs(limits->max_brake_mps2, defaults->max_brake_mps2);
+    obs[obs_idx++] = control_limit_obs(limits->max_lat_accel_mps2, defaults->max_lat_accel_mps2);
+    obs[obs_idx++] = control_limit_obs(limits->max_steering_angle_rad, defaults->max_steering_angle_rad);
+    obs[obs_idx++] = control_limit_obs(limits->max_steering_rate_radps, defaults->max_steering_rate_radps);
+    obs[obs_idx++] = control_limit_obs(limits->max_jerk_accel_mps3, defaults->max_jerk_accel_mps3);
+    obs[obs_idx++] = control_limit_obs(limits->max_jerk_brake_mps3, defaults->max_jerk_brake_mps3);
+    obs[obs_idx++] = control_limit_obs(limits->max_jerk_lat_mps3, defaults->max_jerk_lat_mps3);
+    return obs_idx;
+}
+
+// a single-body ego observes an all-zero trailer block
+static int write_ego_trailer_obs(const Drive *env, const Agent *ego, float *obs, int obs_idx) {
+    if (ego->rig_role != RIG_ROLE_TRACTOR) {
+        return obs_idx + EGO_TRAILER_FEATURES;
+    }
+    const Agent *trailer = &env->agents[ego->rig_partner_idx];
+    float articulation_rad
+        = articulation_angle_rad(ego->cos_heading, ego->sin_heading, trailer->cos_heading, trailer->sin_heading);
+    float prev_articulation_rad = articulation_angle_rad(
+        ego->prev_cos_heading,
+        ego->prev_sin_heading,
+        trailer->prev_cos_heading,
+        trailer->prev_sin_heading);
+    float articulation_rate_radps = normalize_heading(articulation_rad - prev_articulation_rad) / env->dt;
+    obs[obs_idx++] = 1.0f;
+    obs[obs_idx++] = trailer->sim_length / env->obs_norm_veh_length_m;
+    obs[obs_idx++] = ego->hitch_offset_m / env->obs_norm_veh_length_m;
+    obs[obs_idx++] = trailer->hitch_to_axle_m / env->obs_norm_veh_length_m;
+    obs[obs_idx++] = articulation_rad / env->max_articulation_angle_rad;
+    obs[obs_idx++] = fmaxf(-1.0f, fminf(1.0f, articulation_rate_radps / OBS_NORM_ARTICULATION_RATE_RADPS));
+    return obs_idx;
+}
+
 static int write_ego_obs(Drive *env, Agent *ego, float *obs, int obs_idx) {
     bool perceived_margin_active = (env->eval_mode && !env->eval_training_render) || env->cosim_eval_semantics;
     float perceived_margin = perceived_margin_active ? 2.0f * env->eval_perceived_size_margin_m : 0.0f;
@@ -4621,6 +4669,12 @@ static int write_ego_obs(Drive *env, Agent *ego, float *obs, int obs_idx) {
     obs[obs_idx++] = current_lane_speed_limit / env->obs_norm_speed_mps;
     obs[obs_idx++] = fminf(1.0f, ego->seconds_stopped / MAX_STOPPED_SECONDS);
     obs[obs_idx++] = fmaxf(-1.0f, fminf(1.0f, ego->lane_curvature / LANE_CURVATURE_NORM));
+    if (env->obs_ego_control_limits) {
+        obs_idx = write_ego_control_limit_obs(ego, obs, obs_idx);
+    }
+    if (env->obs_ego_trailer_state) {
+        obs_idx = write_ego_trailer_obs(env, ego, obs, obs_idx);
+    }
     return obs_idx;
 }
 

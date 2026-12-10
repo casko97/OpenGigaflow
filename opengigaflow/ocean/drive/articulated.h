@@ -3,11 +3,16 @@
 
 // trailer axle never slips sideways; the hitch is a fixed point on the tractor
 
-// trailer heading minus tractor heading, wrapped to (-pi, pi]
-static float articulation_angle_rad(float tractor_cos, float tractor_sin, float trailer_cos, float trailer_sin) {
-    return atan2f(
-        trailer_sin * tractor_cos - trailer_cos * tractor_sin,
-        trailer_cos * tractor_cos + trailer_sin * tractor_sin);
+// to-heading minus from-heading, wrapped to (-pi, pi]
+static float heading_difference_rad(float from_cos, float from_sin, float to_cos, float to_sin) {
+    return atan2f(to_sin * from_cos - to_cos * from_sin, to_cos * from_cos + to_sin * from_sin);
+}
+
+static void invalidate_rig_trailer(Drive *env, const Agent *tractor) {
+    if (tractor->rig_role != RIG_ROLE_TRACTOR) {
+        return;
+    }
+    invalidate_agent(&env->agents[tractor->rig_partner_idx]);
 }
 
 static void compute_hitch_point(

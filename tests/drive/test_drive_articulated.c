@@ -392,6 +392,311 @@ static int test_single_body_ego_observes_zero_trailer_block(void) {
     return 0;
 }
 
+#define FAULT_SVG_PATH "tests/drive/build/collision_fault_scenes.svg"
+#define FAULT_SVG_COLUMNS 2
+#define FAULT_SVG_PANEL_WIDTH_PX 420
+#define FAULT_SVG_PANEL_HEIGHT_PX 200
+#define FAULT_SVG_CAPTION_HEIGHT_PX 52
+#define FAULT_SVG_MARGIN_PX 14
+#define FAULT_SVG_PX_PER_M 14.0f
+#define FAULT_SVG_WORLD_MIN_X_M -19.0f
+#define FAULT_SVG_WORLD_MAX_Y_M 4.5f
+#define FAULT_SVG_ARROW_SECONDS 0.6f
+#define FAULT_SVG_FOOTER_HEIGHT_PX 48
+#define FAULT_SVG_PANEL_LINE_PX 15
+#define FAULT_BODY_TRACTOR 0
+#define FAULT_BODY_TRAILER 2
+
+typedef struct {
+    const char *title;
+    float articulation_rad;
+    float trailer_yaw_per_step_rad; // > 0 turns left; the trailer rear swings right
+    float rig_speed_mps;            // signed: < 0 reverses
+    float other_x_m;
+    float other_y_m;
+    float other_heading_rad;
+    float other_speed_mps;
+    int expected_body;
+    int expected_rig_at_fault;
+    int expected_other_at_fault;
+} FaultScene;
+
+// the tractor sits at the origin heading +x; its trailer spans x in [-13, -1] when straight
+static const FaultScene FAULT_SCENES[] = {
+    {"Car merges into the trailer's side", 0.0f, 0.0f, 5.0f, -6.0f, 2.6f, -0.785f, 4.0f, FAULT_BODY_TRAILER, 0, 1},
+    {"Car rear-ends the trailer", 0.0f, 0.0f, 5.0f, -14.5f, 0.0f, 0.0f, 8.0f, FAULT_BODY_TRAILER, 0, 1},
+    {"Turning trailer sweeps into a stopped car",
+     0.0f,
+     -0.1f,
+     5.0f,
+     -12.0f,
+     2.1f,
+     0.0f,
+     0.0f,
+     FAULT_BODY_TRAILER,
+     1,
+     0},
+    {"Trailer sweeps into a car driving alongside",
+     -0.15f,
+     -0.1f,
+     5.0f,
+     -11.0f,
+     2.7f,
+     0.0f,
+     5.0f,
+     FAULT_BODY_TRAILER,
+     1,
+     0},
+    {"Reversing trailer hits a stopped car", 0.0f, 0.0f, -3.0f, -14.5f, 0.0f, 0.0f, 0.0f, FAULT_BODY_TRAILER, 1, 0},
+    {"Tractor rear-ends a slower car", 0.0f, 0.0f, 5.0f, 4.5f, 0.0f, 0.0f, 2.0f, FAULT_BODY_TRACTOR, 1, 0},
+};
+#define FAULT_SCENE_COUNT ((int) (sizeof(FAULT_SCENES) / sizeof(FAULT_SCENES[0])))
+
+static void set_planar_velocity(Agent *agent, float speed_mps, float heading_rad) {
+    agent->sim_vx = speed_mps * cosf(heading_rad);
+    agent->sim_vy = speed_mps * sinf(heading_rad);
+    update_agent_speed(agent);
+}
+
+static void build_fault_scene(RigScene *scene, const FaultScene *spec) {
+    rig_scene_init(scene);
+    Agent *tractor = &scene->agents[0];
+    Agent *other = &scene->agents[1];
+    Agent *trailer = &scene->agents[2];
+    float hitch[2] = {-RIG_HITCH_OFFSET_M, 0.0f};
+    set_trailer_pose_from_hitch(trailer, hitch, spec->articulation_rad);
+    trailer->prev_cos_heading = cosf(spec->articulation_rad - spec->trailer_yaw_per_step_rad);
+    trailer->prev_sin_heading = sinf(spec->articulation_rad - spec->trailer_yaw_per_step_rad);
+    set_planar_velocity(tractor, spec->rig_speed_mps, tractor->sim_heading);
+    set_planar_velocity(trailer, spec->rig_speed_mps, trailer->sim_heading);
+    other->sim_x = spec->other_x_m;
+    other->sim_y = spec->other_y_m;
+    other->sim_heading = spec->other_heading_rad;
+    other->cos_heading = cosf(spec->other_heading_rad);
+    other->sin_heading = sinf(spec->other_heading_rad);
+    set_planar_velocity(other, spec->other_speed_mps, spec->other_heading_rad);
+}
+
+static float svg_x(int panel_x, float world_x) {
+    return (float) (panel_x + FAULT_SVG_MARGIN_PX) + (world_x - FAULT_SVG_WORLD_MIN_X_M) * FAULT_SVG_PX_PER_M;
+}
+
+static float svg_y(int panel_y, float world_y) {
+    return (float) (panel_y + FAULT_SVG_CAPTION_HEIGHT_PX) + (FAULT_SVG_WORLD_MAX_Y_M - world_y) * FAULT_SVG_PX_PER_M;
+}
+
+static void svg_body(FILE *svg, int panel_x, int panel_y, const Agent *agent, const char *fill, int at_fault) {
+    float corners[4][2];
+    compute_agent_corners(agent, corners);
+    fprintf(svg, "<polygon points=\"");
+    for (int corner = 0; corner < 4; corner++) {
+        fprintf(svg, "%.1f,%.1f ", svg_x(panel_x, corners[corner][0]), svg_y(panel_y, corners[corner][1]));
+    }
+    fprintf(
+        svg,
+        "\" fill=\"%s\" fill-opacity=\"0.75\" stroke=\"%s\" stroke-width=\"%d\"/>\n",
+        fill,
+        at_fault ? "#d92d20" : "#333",
+        at_fault ? 3 : 1);
+}
+
+static void svg_arrow(FILE *svg, int panel_x, int panel_y, float x, float y, float vx, float vy, const char *color) {
+    if (vx * vx + vy * vy < AGENT_STOPPED_SPEED_THRESHOLD * AGENT_STOPPED_SPEED_THRESHOLD) {
+        return;
+    }
+    float end_x = x + FAULT_SVG_ARROW_SECONDS * vx;
+    float end_y = y + FAULT_SVG_ARROW_SECONDS * vy;
+    fprintf(
+        svg,
+        "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\" stroke-width=\"2\" "
+        "marker-end=\"url(#arrow-%s)\"/>\n",
+        svg_x(panel_x, x),
+        svg_y(panel_y, y),
+        svg_x(panel_x, end_x),
+        svg_y(panel_y, end_y),
+        color,
+        color + 1);
+}
+
+// trailer point nearest the other agent's center and its velocity, as the fault rule sees it
+static void trailer_contact_point(const Drive *env, const Agent *trailer, const Agent *other, float *out) {
+    float local_x, local_y;
+    project_point_to_ego_frame(trailer, other->sim_x, other->sim_y, &local_x, &local_y);
+    float contact_local_x = fmaxf(-0.5f * trailer->sim_length, fminf(0.5f * trailer->sim_length, local_x));
+    float contact_local_y = fmaxf(-0.5f * trailer->sim_width, fminf(0.5f * trailer->sim_width, local_y));
+    float offset_x = contact_local_x * trailer->cos_heading - contact_local_y * trailer->sin_heading;
+    float offset_y = contact_local_x * trailer->sin_heading + contact_local_y * trailer->cos_heading;
+    float yaw_rate_radps = heading_difference_rad(
+                               trailer->prev_cos_heading,
+                               trailer->prev_sin_heading,
+                               trailer->cos_heading,
+                               trailer->sin_heading)
+        / env->dt;
+    out[0] = trailer->sim_x + offset_x;
+    out[1] = trailer->sim_y + offset_y;
+    out[2] = trailer->sim_vx - yaw_rate_radps * offset_y;
+    out[3] = trailer->sim_vy + yaw_rate_radps * offset_x;
+}
+
+static void svg_fault_panel(
+    FILE *svg,
+    int panel_x,
+    int panel_y,
+    RigScene *scene,
+    const FaultScene *spec,
+    int rig_at_fault,
+    int other_at_fault) {
+    const Agent *tractor = &scene->agents[0];
+    const Agent *other = &scene->agents[1];
+    const Agent *trailer = &scene->agents[2];
+    fprintf(
+        svg,
+        "<rect x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"#fafafa\" stroke=\"#ccc\"/>\n",
+        panel_x,
+        panel_y,
+        FAULT_SVG_PANEL_WIDTH_PX,
+        FAULT_SVG_PANEL_HEIGHT_PX);
+    fprintf(svg, "<text x=\"%d\" y=\"%d\" font-weight=\"bold\">%s</text>\n", panel_x + 10, panel_y + 20, spec->title);
+    fprintf(
+        svg,
+        "<text x=\"%d\" y=\"%d\"><tspan fill=\"%s\">rig: %s</tspan><tspan dx=\"24\" fill=\"%s\">other car: "
+        "%s</tspan></text>\n",
+        panel_x + 10,
+        panel_y + 40,
+        rig_at_fault ? "#d92d20" : "#1a7f37",
+        rig_at_fault ? "AT FAULT" : "not at fault",
+        other_at_fault ? "#d92d20" : "#1a7f37",
+        other_at_fault ? "AT FAULT" : "not at fault");
+    int tractor_hit = spec->expected_body == FAULT_BODY_TRACTOR;
+    svg_body(svg, panel_x, panel_y, trailer, "#9ecae1", rig_at_fault && !tractor_hit);
+    svg_body(svg, panel_x, panel_y, tractor, "#3182bd", rig_at_fault && tractor_hit);
+    svg_body(svg, panel_x, panel_y, other, "#fd8d3c", other_at_fault);
+    svg_arrow(svg, panel_x, panel_y, tractor->sim_x, tractor->sim_y, tractor->sim_vx, tractor->sim_vy, "#000000");
+    svg_arrow(svg, panel_x, panel_y, other->sim_x, other->sim_y, other->sim_vx, other->sim_vy, "#000000");
+    int caption_y = panel_y + FAULT_SVG_PANEL_HEIGHT_PX - FAULT_SVG_PANEL_LINE_PX - 8;
+    fprintf(
+        svg,
+        "<text x=\"%d\" y=\"%d\" font-size=\"11\">black arrows: center velocity, rig %.1f m/s, car %.1f m/s</text>\n",
+        panel_x + 10,
+        caption_y,
+        hypotf(tractor->sim_vx, tractor->sim_vy),
+        hypotf(other->sim_vx, other->sim_vy));
+    if (tractor_hit) {
+        fprintf(
+            svg,
+            "<text x=\"%d\" y=\"%d\" font-size=\"11\" fill=\"#555\">no trailer in the contact: the car-to-car "
+            "fault rule applies</text>\n",
+            panel_x + 10,
+            caption_y + FAULT_SVG_PANEL_LINE_PX);
+        return;
+    }
+    float contact[4];
+    trailer_contact_point(&scene->env, trailer, other, contact);
+    svg_arrow(svg, panel_x, panel_y, contact[0], contact[1], contact[2], contact[3], "#2ca02c");
+    fprintf(
+        svg,
+        "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3\" fill=\"#2ca02c\"/>\n",
+        svg_x(panel_x, contact[0]),
+        svg_y(panel_y, contact[1]));
+    float trailer_closing_mps, other_closing_mps;
+    trailer_contact_closing_speeds(&scene->env, FAULT_BODY_TRAILER, 1, &trailer_closing_mps, &other_closing_mps);
+    fprintf(
+        svg,
+        "<text x=\"%d\" y=\"%d\" font-size=\"11\" fill=\"#2ca02c\">green arrow: trailer at contact %.1f m/s; "
+        "closing: trailer %.1f vs car %.1f m/s</text>\n",
+        panel_x + 10,
+        caption_y + FAULT_SVG_PANEL_LINE_PX,
+        hypotf(contact[2], contact[3]),
+        trailer_closing_mps,
+        other_closing_mps);
+}
+
+static FILE *open_fault_svg(void) {
+    FILE *svg = fopen(FAULT_SVG_PATH, "w");
+    if (svg == NULL) {
+        return NULL;
+    }
+    int rows = (FAULT_SCENE_COUNT + FAULT_SVG_COLUMNS - 1) / FAULT_SVG_COLUMNS;
+    int width = FAULT_SVG_COLUMNS * FAULT_SVG_PANEL_WIDTH_PX;
+    int height = rows * FAULT_SVG_PANEL_HEIGHT_PX + FAULT_SVG_FOOTER_HEIGHT_PX;
+    fprintf(
+        svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" font-family=\"sans-serif\" "
+        "font-size=\"13\">\n<defs>\n",
+        width,
+        height);
+    const char *arrow_colors[] = {"000000", "2ca02c"};
+    for (int color = 0; color < 2; color++) {
+        fprintf(
+            svg,
+            "<marker id=\"arrow-%s\" markerWidth=\"8\" markerHeight=\"8\" refX=\"7\" refY=\"4\" orient=\"auto\">"
+            "<path d=\"M0,0 L8,4 L0,8 z\" fill=\"#%s\"/></marker>\n",
+            arrow_colors[color],
+            arrow_colors[color]);
+    }
+    fprintf(
+        svg,
+        "</defs>\n<text x=\"10\" y=\"%d\" fill=\"#555\">blue: tractor + trailer, orange: other car, red outline: at "
+        "fault, arrow length: %.1f s of travel</text>\n<text x=\"10\" y=\"%d\" fill=\"#555\">closing: speed into "
+        "the struck trailer face; the body closing faster is at fault</text>\n",
+        height - 28,
+        FAULT_SVG_ARROW_SECONDS,
+        height - 10);
+    return svg;
+}
+
+static int test_collision_fault_scenes(void) {
+    FILE *svg = open_fault_svg();
+    EXPECT_TRUE(svg != NULL);
+    for (int scene_idx = 0; scene_idx < FAULT_SCENE_COUNT; scene_idx++) {
+        const FaultScene *spec = &FAULT_SCENES[scene_idx];
+        RigScene scene;
+        build_fault_scene(&scene, spec);
+        int tractor_hit = check_obb_collision(&scene.agents[0], &scene.agents[1]);
+        int trailer_hit = check_obb_collision(&scene.agents[2], &scene.agents[1]);
+        int body = tractor_hit ? FAULT_BODY_TRACTOR : FAULT_BODY_TRAILER;
+        EXPECT_TRUE(tractor_hit || trailer_hit);
+        EXPECT_EQ_INT(body, spec->expected_body);
+        int rig_at_fault = is_collision_at_fault(&scene.env, body, 1);
+        int other_at_fault = is_collision_at_fault(&scene.env, 1, body);
+        int panel_x = (scene_idx % FAULT_SVG_COLUMNS) * FAULT_SVG_PANEL_WIDTH_PX;
+        int panel_y = (scene_idx / FAULT_SVG_COLUMNS) * FAULT_SVG_PANEL_HEIGHT_PX;
+        svg_fault_panel(svg, panel_x, panel_y, &scene, spec, rig_at_fault, other_at_fault);
+        printf(
+            "  %-46s rig %-12s other %s\n",
+            spec->title,
+            rig_at_fault ? "AT FAULT" : "not",
+            other_at_fault ? "AT FAULT" : "not");
+        EXPECT_EQ_INT(rig_at_fault, spec->expected_rig_at_fault);
+        EXPECT_EQ_INT(other_at_fault, spec->expected_other_at_fault);
+    }
+    fprintf(svg, "</svg>\n");
+    EXPECT_EQ_INT(fclose(svg), 0);
+    printf("  collision fault scenes drawn to %s\n", FAULT_SVG_PATH);
+    return 0;
+}
+
+static int test_failed_goal_regen_removes_the_trailer_too(void) {
+    srand(73);
+    Drive env = make_rig_env(1, 1.0f);
+    Agent *tractor = &env.agents[env.active_agent_indices[0]];
+    EXPECT_EQ_INT(tractor->rig_role, RIG_ROLE_TRACTOR);
+    free(tractor->route);
+    tractor->route = NULL;
+    tractor->route_length = 0;
+    tractor->goal_count = 1;
+    tractor->list_goal_x[0] = tractor->sim_x;
+    tractor->list_goal_y[0] = tractor->sim_y;
+    tractor->list_goal_z[0] = tractor->sim_z;
+    set_current_goal(tractor, 0);
+    drive_set_neutral_actions(&env);
+    c_step(&env);
+    EXPECT_EQ_INT(tractor->removed, 1);
+    EXPECT_EQ_INT(env.agents[tractor->rig_partner_idx].sim_valid, 0);
+    free_allocated(&env);
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     RUN_TEST(test_attached_trailer_is_aligned_behind_hitch);
@@ -409,5 +714,7 @@ int main(void) {
     RUN_TEST(test_static_list_holds_only_attached_trailers);
     RUN_TEST(test_ego_trailer_obs_after_control_limit_block);
     RUN_TEST(test_single_body_ego_observes_zero_trailer_block);
+    RUN_TEST(test_collision_fault_scenes);
+    RUN_TEST(test_failed_goal_regen_removes_the_trailer_too);
     return test_summary(failures);
 }

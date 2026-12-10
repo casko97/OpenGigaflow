@@ -1999,6 +1999,58 @@ static bool is_at_fault_collision(Drive *env, int agent_idx, int other_idx) {
     return edge_dist > MULTI_LANE_THRESHOLD;
 }
 
+// speeds at which a trailer and the agent it touches close on each other, along the struck face's normal
+static void trailer_contact_closing_speeds(
+    Drive *env,
+    int trailer_idx,
+    int other_idx,
+    float *trailer_closing_mps,
+    float *other_closing_mps) {
+    Agent *trailer = &env->agents[trailer_idx];
+    Agent *other = &env->agents[other_idx];
+    float local_x, local_y;
+    project_point_to_ego_frame(trailer, other->sim_x, other->sim_y, &local_x, &local_y);
+    float half_length_m = 0.5f * trailer->sim_length;
+    float half_width_m = 0.5f * trailer->sim_width;
+    // the struck face is the one the other agent's center lies furthest beyond; its outward normal, trailer frame
+    bool side_face = fabsf(local_y) - half_width_m >= fabsf(local_x) - half_length_m;
+    float normal_local_x = side_face ? 0.0f : copysignf(1.0f, local_x);
+    float normal_local_y = side_face ? copysignf(1.0f, local_y) : 0.0f;
+    float normal_x = normal_local_x * trailer->cos_heading - normal_local_y * trailer->sin_heading;
+    float normal_y = normal_local_x * trailer->sin_heading + normal_local_y * trailer->cos_heading;
+
+    float contact_local_x = fmaxf(-half_length_m, fminf(half_length_m, local_x));
+    float contact_local_y = fmaxf(-half_width_m, fminf(half_width_m, local_y));
+    float contact_offset_x = contact_local_x * trailer->cos_heading - contact_local_y * trailer->sin_heading;
+    float contact_offset_y = contact_local_x * trailer->sin_heading + contact_local_y * trailer->cos_heading;
+    float yaw_rate_radps = heading_difference_rad(
+                               trailer->prev_cos_heading,
+                               trailer->prev_sin_heading,
+                               trailer->cos_heading,
+                               trailer->sin_heading)
+        / env->dt;
+    float contact_vx = trailer->sim_vx - yaw_rate_radps * contact_offset_y;
+    float contact_vy = trailer->sim_vy + yaw_rate_radps * contact_offset_x;
+    *trailer_closing_mps = contact_vx * normal_x + contact_vy * normal_y;
+    *other_closing_mps = -(other->sim_vx * normal_x + other->sim_vy * normal_y);
+}
+
+// with a trailer involved, the body that closes faster is at fault: a trailer sweep vs an agent driving into it
+static bool is_collision_at_fault(Drive *env, int body_idx, int other_idx) {
+    bool body_is_trailer = env->agents[body_idx].rig_role == RIG_ROLE_TRAILER;
+    bool other_is_trailer = env->agents[other_idx].rig_role == RIG_ROLE_TRAILER;
+    if (!body_is_trailer && !other_is_trailer) {
+        return is_at_fault_collision(env, body_idx, other_idx);
+    }
+    int trailer_idx = body_is_trailer ? body_idx : other_idx;
+    int touched_idx = body_is_trailer ? other_idx : body_idx;
+    float trailer_closing_mps, touched_closing_mps;
+    trailer_contact_closing_speeds(env, trailer_idx, touched_idx, &trailer_closing_mps, &touched_closing_mps);
+    float body_closing_mps = body_is_trailer ? trailer_closing_mps : touched_closing_mps;
+    float partner_closing_mps = body_is_trailer ? touched_closing_mps : trailer_closing_mps;
+    return body_closing_mps > AGENT_STOPPED_SPEED_THRESHOLD && body_closing_mps > partner_closing_mps;
+}
+
 static inline void compute_pairwise_ttc(Agent *ego, Agent *other) {
     if (other->sim_x == INVALID_POSITION) {
         return;
@@ -4441,7 +4493,7 @@ static void compute_metrics(Drive *env, int agent_idx, int log_idx) {
         if (agent->first_collision_partner_idx == -1) {
             agent->first_collision_partner_idx = collision_partner_idx;
         }
-        if (env->compute_eval_metrics && is_at_fault_collision(env, collision_body_idx, car_collided_with_index)) {
+        if (env->compute_eval_metrics && is_collision_at_fault(env, collision_body_idx, car_collided_with_index)) {
             agent_log->at_fault_collision_rate = 1.0f;
             agent->metrics_array[AT_FAULT_COLLISION_IDX] = 1.0f;
         }
@@ -4637,8 +4689,8 @@ static int write_ego_trailer_obs(const Drive *env, const Agent *ego, float *obs,
     }
     const Agent *trailer = &env->agents[ego->rig_partner_idx];
     float articulation_rad
-        = articulation_angle_rad(ego->cos_heading, ego->sin_heading, trailer->cos_heading, trailer->sin_heading);
-    float prev_articulation_rad = articulation_angle_rad(
+        = heading_difference_rad(ego->cos_heading, ego->sin_heading, trailer->cos_heading, trailer->sin_heading);
+    float prev_articulation_rad = heading_difference_rad(
         ego->prev_cos_heading,
         ego->prev_sin_heading,
         trailer->prev_cos_heading,
@@ -5486,6 +5538,7 @@ void c_step(Drive *env) {
                                                               : generate_new_goals_from_route(env, agent);
         if (!regen_ok) {
             invalidate_agent(agent);
+            invalidate_rig_trailer(env, agent);
             agent->removed = 1;
             env->masks[i] = 0;
             env->terminals[i] = 1;

@@ -50,9 +50,48 @@ static inline Agent drive_test_agent(float x, float y, float heading) {
     agent.current_lane_idx = 1;
     agent.red_light_latched_idx = -1;
     agent.wheelbase = 2.7f;
+    agent.limits = DEFAULT_CONTROL_LIMITS;
     copy_pose_to_prev(&agent);
     update_agent_radius(&agent);
     return agent;
+}
+
+static inline FloatRange drive_test_pinned(float value) {
+    return (FloatRange) {value, value};
+}
+
+static inline void drive_test_set_default_vehicle_types(Drive *env) {
+    VehicleType *generic = &env->vehicle_types[GENERIC_VEHICLE_TYPE_IDX];
+    *generic = (VehicleType) {0};
+    snprintf(generic->name, sizeof(generic->name), "generic");
+    generic->weight = 1.0f;
+    generic->length_m = (FloatRange) {TRAIN_SPAWN_LENGTH_MIN_M, TRAIN_SPAWN_LENGTH_MAX_M};
+    generic->width_m = (FloatRange) {TRAIN_SPAWN_WIDTH_MIN_M, TRAIN_SPAWN_WIDTH_MAX_M};
+    generic->height_m = drive_test_pinned(SPAWN_HEIGHT_M);
+    generic->nominal_limits = DEFAULT_CONTROL_LIMITS;
+    env->num_vehicle_types = 1;
+    env->vehicle_randomization = 1;
+    env->control_limit_scale_spread = 1.0f;
+    env->rigs_enabled = 0;
+    env->max_articulation_angle_rad = 1.22f;
+}
+
+// appends a tractor-trailer type; callers set rigs_enabled when its weight is positive
+static inline VehicleType *drive_test_add_rig_type(Drive *env, float weight) {
+    VehicleType *rig = &env->vehicle_types[env->num_vehicle_types++];
+    *rig = (VehicleType) {0};
+    snprintf(rig->name, sizeof(rig->name), "tractor_trailer");
+    rig->weight = weight;
+    rig->articulated = 1;
+    rig->length_m = (FloatRange) {6.0f, 7.0f};
+    rig->width_m = (FloatRange) {2.4f, 2.6f};
+    rig->height_m = (FloatRange) {3.5f, 4.0f};
+    rig->trailer_length_m = (FloatRange) {10.0f, 13.6f};
+    rig->hitch_offset_m = (FloatRange) {1.5f, 2.5f};
+    rig->trailer_hitch_to_axle_m = (FloatRange) {7.0f, 8.5f};
+    rig->nominal_limits = DEFAULT_CONTROL_LIMITS;
+    env->rigs_enabled = weight > 0.0f;
+    return rig;
 }
 
 static inline Drive drive_test_env_config(
@@ -145,6 +184,7 @@ static inline Drive drive_test_env_config(
     env.phantom_braking_prob = 0.0f;
     env.phantom_braking_trigger_prob = 0.0f;
     env.phantom_braking_duration = 10;
+    drive_test_set_default_vehicle_types(&env);
     return env;
 }
 

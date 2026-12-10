@@ -12,6 +12,86 @@ LOG_MIN_AGENT_EPISODES = 1  # emit env logs as soon as any episode completed; th
 REPLAY_FRAME_KEYS = ("agent_f32", "agent_i32", "metrics_f32", "traffic_i16", "goals_f32", "rewards_f32", "coefs_f32")
 
 
+VEHICLE_TYPE_SIZE_KEYS = ("length_m", "width_m", "height_m")
+VEHICLE_TYPE_RIG_KEYS = ("trailer_length_m", "hitch_offset_m", "trailer_hitch_to_axle_m")
+VEHICLE_TYPE_LIMIT_KEYS = (
+    "max_accel_mps2",
+    "max_brake_mps2",
+    "max_lat_accel_mps2",
+    "max_steering_angle_rad",
+    "max_steering_rate_radps",
+    "max_jerk_accel_mps3",
+    "max_jerk_brake_mps3",
+    "max_jerk_lat_mps3",
+)
+DEFAULT_VEHICLE_TYPES = (
+    {
+        "name": "generic",
+        "weight": 1.0,
+        "articulated": False,
+        "length_m": (0.8, 7.0),
+        "width_m": (0.8, 3.0),
+        "height_m": (1.5, 1.5),
+        "max_accel_mps2": 2.5,
+        "max_brake_mps2": 5.0,
+        "max_lat_accel_mps2": 4.0,
+        "max_steering_angle_rad": 0.55,
+        "max_steering_rate_radps": 0.6,
+        "max_jerk_accel_mps3": 4.0,
+        "max_jerk_brake_mps3": 15.0,
+        "max_jerk_lat_mps3": 4.0,
+    },
+)
+
+
+def _validated_vehicle_types(vehicle_types):
+    """Type table as plain dicts; type 0 must be the single-body 'generic' type (the C side checks value bounds)."""
+    validated = []
+    for type_idx, vehicle_type in enumerate(vehicle_types):
+        vehicle_type = dict(vehicle_type)
+        name = vehicle_type.get("name")
+        articulated = bool(vehicle_type.get("articulated", False))
+        required_keys = ("weight",) + VEHICLE_TYPE_SIZE_KEYS + VEHICLE_TYPE_LIMIT_KEYS
+        required_keys += VEHICLE_TYPE_RIG_KEYS if articulated else ()
+        missing_keys = [key for key in required_keys if vehicle_type.get(key) is None]
+        if not isinstance(name, str) or not name or missing_keys:
+            raise ValueError(f"vehicle_types[{type_idx}] needs a name and {missing_keys}")
+        for range_key in VEHICLE_TYPE_SIZE_KEYS + (VEHICLE_TYPE_RIG_KEYS if articulated else ()):
+            range_min, range_max = (float(bound) for bound in vehicle_type[range_key])
+            if not (np.isfinite(range_min) and np.isfinite(range_max) and 0.0 <= range_min <= range_max):
+                raise ValueError(
+                    f"vehicle_types[{type_idx}].{range_key} must be finite [min, max] with 0 <= min <= max"
+                )
+            vehicle_type[range_key] = (range_min, range_max)
+        if not (np.isfinite(vehicle_type["weight"]) and vehicle_type["weight"] >= 0.0):
+            raise ValueError(f"vehicle_types[{type_idx}].weight must be finite and >= 0")
+        vehicle_type["articulated"] = articulated
+        validated.append(vehicle_type)
+    if not validated or validated[0]["name"] != "generic" or validated[0]["articulated"]:
+        raise ValueError("vehicle_types[0] must be the single-body 'generic' type")
+    if len({vehicle_type["name"] for vehicle_type in validated}) != len(validated):
+        raise ValueError("vehicle type names must be unique")
+    if sum(vehicle_type["weight"] for vehicle_type in validated) <= 0.0:
+        raise ValueError("vehicle type weights must sum to a positive value")
+    return validated
+
+
+def _flatten_vehicle_types(vehicle_types):
+    """Per-type C kwargs: vehicle_type_<i>_<field>, ranges split into _min / _max."""
+    flat = {}
+    for type_idx, vehicle_type in enumerate(vehicle_types):
+        prefix = f"vehicle_type_{type_idx}"
+        flat[f"{prefix}_name"] = vehicle_type["name"]
+        flat[f"{prefix}_weight"] = float(vehicle_type["weight"])
+        flat[f"{prefix}_articulated"] = int(vehicle_type["articulated"])
+        range_keys = VEHICLE_TYPE_SIZE_KEYS + (VEHICLE_TYPE_RIG_KEYS if vehicle_type["articulated"] else ())
+        for range_key in range_keys:
+            flat[f"{prefix}_{range_key}_min"], flat[f"{prefix}_{range_key}_max"] = vehicle_type[range_key]
+        for limit_key in VEHICLE_TYPE_LIMIT_KEYS:
+            flat[f"{prefix}_{limit_key}"] = float(vehicle_type[limit_key])
+    return flat
+
+
 def compute_effective_road_obs_count(max_count, dropout):
     return int(max_count * (1.0 - float(dropout)))
 
@@ -70,6 +150,10 @@ class Drive(opengigaflow.VecEnv):
         speed_limit_random_delta_mps=9.72,
         speed_limit_random_min_mps=1.39,
         speed_limit_random_max_mps=36.11,
+        vehicle_randomization=True,
+        vehicle_types=None,
+        control_limit_scale_spread=1.0,
+        max_articulation_angle_rad=1.22,
         goal_speed=3.0,
         conditioning_accel_scale=1.0,
         conditioning_speed_scale=1.5,
@@ -181,6 +265,19 @@ class Drive(opengigaflow.VecEnv):
                 "speed_limit_random_min_mps/max_mps must satisfy 0 < min <= max, "
                 f"got {speed_limit_random_min_mps} / {speed_limit_random_max_mps}"
             )
+        self.vehicle_randomization = bool(vehicle_randomization)
+        self.vehicle_types = _validated_vehicle_types(DEFAULT_VEHICLE_TYPES if vehicle_types is None else vehicle_types)
+        self.control_limit_scale_spread = float(control_limit_scale_spread)
+        if not 1.0 <= self.control_limit_scale_spread <= 3.0:
+            raise ValueError(f"control_limit_scale_spread must be in [1, 3], got {control_limit_scale_spread}")
+        rigs_enabled = self.vehicle_randomization and any(
+            vehicle_type["articulated"] and vehicle_type["weight"] > 0.0 for vehicle_type in self.vehicle_types
+        )
+        if rigs_enabled and simulation_mode != "gigaflow":
+            raise ValueError("articulated vehicle types are only supported in gigaflow simulation_mode")
+        self.max_articulation_angle_rad = float(max_articulation_angle_rad)
+        if not 0.0 < self.max_articulation_angle_rad <= math.pi:
+            raise ValueError(f"max_articulation_angle_rad must be in (0, pi], got {max_articulation_angle_rad}")
         self.goal_speed = float(goal_speed)
         self.conditioning_speed_scale = float(conditioning_speed_scale)
         if not np.isfinite(self.conditioning_speed_scale) or self.conditioning_speed_scale < 1.0:
@@ -574,6 +671,11 @@ class Drive(opengigaflow.VecEnv):
             "speed_limit_random_delta_mps": self.speed_limit_random_delta_mps,
             "speed_limit_random_min_mps": self.speed_limit_random_min_mps,
             "speed_limit_random_max_mps": self.speed_limit_random_max_mps,
+            "vehicle_randomization": int(self.vehicle_randomization),
+            "control_limit_scale_spread": self.control_limit_scale_spread,
+            "vehicle_type_count": len(self.vehicle_types),
+            **_flatten_vehicle_types(self.vehicle_types),
+            "max_articulation_angle_rad": self.max_articulation_angle_rad,
             "goal_speed": self.goal_speed,
             "conditioning_accel_scale": self.conditioning_accel_scale,
             "conditioning_speed_scale": self.conditioning_speed_scale,

@@ -184,11 +184,13 @@ def _build_benchmark_args(base_args, benchmark, environment_config):
 
 
 def _finalize_benchmark_args(args, cli_overrides, eval_training_render, validation_context):
-    cli_override_config = OmegaConf.from_dotlist(list(cli_overrides))
-    args = OmegaConf.to_container(
-        OmegaConf.merge(OmegaConf.create(dict(args)), cli_override_config),
-        resolve=True,
-    )
+    args_config = OmegaConf.create(dict(args))
+    for override in cli_overrides:
+        override_key = override.split("=", 1)[0]
+        override_value = OmegaConf.select(OmegaConf.from_dotlist([override]), override_key)
+        # update, not merge: indexes list entries such as env.vehicle_types.0.weight
+        OmegaConf.update(args_config, override_key, override_value, merge=True)
+    args = OmegaConf.to_container(args_config, resolve=True)
     args["env"]["eval_training_render"] = eval_training_render
     args["env"]["eval_mode"] = 1
     args["env"]["num_agents"] = args["eval"]["num_agents"]

@@ -7,7 +7,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
-from typing import Any, get_args
+from typing import Any, List, Optional, get_args
 
 from omegaconf import MISSING, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
@@ -23,6 +23,9 @@ NONNEGATIVE_NUMBER_CONSTRAINT = 4
 PROBABILITY_CONSTRAINT = 5
 NONEMPTY_STRING_CONSTRAINT = 6
 FINITE_NUMBER_CONSTRAINT = 7
+
+VEHICLE_TYPE_RANGE_KEYS = ("length_m", "width_m", "height_m")
+VEHICLE_TYPE_RIG_KEYS = ("trailer_length_m", "hitch_offset_m", "trailer_hitch_to_axle_m")
 
 
 def _raise_config_error(context, path, message):
@@ -179,6 +182,27 @@ class VectorConfig:
 
 
 @dataclass
+class VehicleTypeConfig:
+    name: str = _constrained_field(NONEMPTY_STRING_CONSTRAINT)
+    weight: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT)
+    articulated: bool = False
+    length_m: List[float] = MISSING
+    width_m: List[float] = MISSING
+    height_m: List[float] = MISSING
+    trailer_length_m: Optional[List[float]] = None
+    hitch_offset_m: Optional[List[float]] = None
+    trailer_hitch_to_axle_m: Optional[List[float]] = None
+    max_accel_mps2: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_brake_mps2: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_lat_accel_mps2: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_steering_angle_rad: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_steering_rate_radps: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_jerk_accel_mps3: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_jerk_brake_mps3: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    max_jerk_lat_mps3: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+
+
+@dataclass
 class DriveEnvConfig:
     simulation_mode: SimulationMode = MISSING
     num_agents: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
@@ -196,6 +220,10 @@ class DriveEnvConfig:
     speed_limit_random_delta_mps: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT)
     speed_limit_random_min_mps: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT)
     speed_limit_random_max_mps: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT)
+    vehicle_randomization: bool = MISSING
+    control_limit_scale_spread: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
+    vehicle_types: List[VehicleTypeConfig] = MISSING
+    max_articulation_angle_rad: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT)
     collision_behavior: InfractionBehavior = MISSING
     offroad_behavior: InfractionBehavior = MISSING
     traffic_light_behavior: InfractionBehavior = MISSING
@@ -474,8 +502,14 @@ def _validate_field_constraints(config, schema, context):
                     (candidate for candidate in get_args(nested_schema) if is_dataclass(candidate)),
                     None,
                 )
-            if nested_schema is not None and field_value is not None:
-                pending_schemas.append((field_value, nested_schema, field_path))
+            if nested_schema is None or field_value is None:
+                continue
+            if isinstance(field_value, list):
+                pending_schemas.extend(
+                    (item, nested_schema, f"{field_path}[{item_idx}]") for item_idx, item in enumerate(field_value)
+                )
+                continue
+            pending_schemas.append((field_value, nested_schema, field_path))
 
 
 def _validate_string_selection(value, context, path):
@@ -491,6 +525,32 @@ def _validate_string_selection(value, context, path):
         _raise_config_error(context, path, "must be a non-empty string or list of non-empty strings")
 
 
+def _validate_vehicle_types(env, context):
+    vehicle_types = env["vehicle_types"]
+    if not vehicle_types or vehicle_types[0]["name"] != "generic" or vehicle_types[0]["articulated"]:
+        _raise_config_error(context, "env.vehicle_types", "the first type must be the single-body 'generic' type")
+    if len({vehicle_type["name"] for vehicle_type in vehicle_types}) != len(vehicle_types):
+        _raise_config_error(context, "env.vehicle_types", "type names must be unique")
+    if sum(vehicle_type["weight"] for vehicle_type in vehicle_types) <= 0.0:
+        _raise_config_error(context, "env.vehicle_types", "weights must sum to a positive value")
+    for type_idx, vehicle_type in enumerate(vehicle_types):
+        type_path = f"env.vehicle_types[{type_idx}]"
+        for schema_field in fields(VehicleTypeConfig):
+            constraint_mode = schema_field.metadata.get("constraint_mode")
+            if constraint_mode is not None:
+                field_path = f"{type_path}.{schema_field.name}"
+                _validate_value_constraint(vehicle_type[schema_field.name], constraint_mode, context, field_path)
+        range_keys = VEHICLE_TYPE_RANGE_KEYS + (VEHICLE_TYPE_RIG_KEYS if vehicle_type["articulated"] else ())
+        for range_key in range_keys:
+            bounds = vehicle_type[range_key]
+            valid = bounds is not None and len(bounds) == 2 and all(math.isfinite(bound) for bound in bounds)
+            if not valid or not 0.0 <= bounds[0] <= bounds[1]:
+                _raise_config_error(context, f"{type_path}.{range_key}", "must be [min, max] with 0 <= min <= max")
+        rig_spawns = env["vehicle_randomization"] and vehicle_type["articulated"] and vehicle_type["weight"] > 0.0
+        if rig_spawns and env["simulation_mode"] != "gigaflow":
+            _raise_config_error(context, f"{type_path}.articulated", "articulated types need gigaflow mode")
+
+
 def _validate_cross_field_constraints(config, context):
     env = config["env"]
     if env["min_agents_per_env"] > env["max_agents_per_env"]:
@@ -501,6 +561,7 @@ def _validate_cross_field_constraints(config, context):
         _raise_config_error(context, "env.init_step", "must be smaller than env.scenario_length")
     if env["min_goal_spacing"] > env["max_goal_spacing"]:
         _raise_config_error(context, "env.min_goal_spacing", "must not exceed env.max_goal_spacing")
+    _validate_vehicle_types(env, context)
     if env["partner_blindness_prob_min"] > env["partner_blindness_prob"]:
         _raise_config_error(context, "env.partner_blindness_prob_min", "must not exceed env.partner_blindness_prob")
     if env["preload_map_cache"] and not env["use_map_cache"]:

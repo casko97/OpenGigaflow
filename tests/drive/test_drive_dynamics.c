@@ -81,11 +81,112 @@ static int test_jerk_stop_reset_keeps_driver_jerk(void) {
     return 0;
 }
 
+static int test_per_agent_limits_bound_dynamics(void) {
+    srand(31);
+    Drive env = drive_test_make_env(drive_carla_map(), SIMULATION_MODE_GIGAFLOW, 1, 0);
+    Agent *agent = &env.agents[env.active_agent_indices[0]];
+    agent->reward_coefs[REWARD_COEF_THROTTLE] = 1.0f;
+    agent->reward_coefs[REWARD_COEF_STEER] = 1.0f;
+    agent->reward_coefs[REWARD_COEF_ACC] = 1.0f;
+    agent->reward_coefs[REWARD_COEF_SPEED] = 1.0f;
+    agent->limits.max_accel_mps2 = 1.0f;
+    agent->limits.max_lat_accel_mps2 = 1.5f;
+    agent->limits.max_steering_angle_rad = 0.2f;
+    agent->limits.max_steering_rate_radps = 0.1f;
+    agent->limits.max_jerk_accel_mps3 = 2.0f;
+    float (*actions)[2] = (float (*)[2]) env.actions;
+    actions[0][0] = 1.0f;
+    actions[0][1] = 1.0f;
+    move_dynamics(&env, 0, env.active_agent_indices[0]);
+    EXPECT_NEAR(agent->jerk_long, 2.0f, 1e-4f);
+    EXPECT_TRUE(fabsf(agent->steering_angle) <= 0.1f * env.dt + 1e-6f);
+    for (int step = 0; step < 100; step++) {
+        move_dynamics(&env, 0, env.active_agent_indices[0]);
+        EXPECT_TRUE(agent->accel_long <= 1.0f + 1e-6f);
+        EXPECT_TRUE(fabsf(agent->steering_angle) <= 0.2f + 1e-6f);
+    }
+    EXPECT_NEAR(agent->accel_long, 1.0f, 1e-4f);
+
+    agent->limits.max_brake_mps2 = 2.0f;
+    agent->limits.max_jerk_brake_mps3 = 50.0f;
+    actions[0][0] = -1.0f;
+    for (int step = 0; step < 10; step++) {
+        move_dynamics(&env, 0, env.active_agent_indices[0]);
+        EXPECT_TRUE(agent->accel_long >= -2.0f - 1e-6f);
+    }
+    free_allocated(&env);
+    return 0;
+}
+
+static int test_unit_spread_draws_nothing(void) {
+    Drive env = {0};
+    drive_test_set_default_vehicle_types(&env);
+    rng_seed(&env.rng_state, 7);
+    Rng before = env.rng_state;
+    Agent agent = {0};
+    sample_control_limits(&env, &agent);
+    EXPECT_TRUE(memcmp(&before, &env.rng_state, sizeof(Rng)) == 0);
+    EXPECT_NEAR(agent.limits.max_brake_mps2, DEFAULT_CONTROL_LIMITS.max_brake_mps2, 0.0f);
+    EXPECT_EQ_INT(sample_vehicle_type(&env), GENERIC_VEHICLE_TYPE_IDX);
+    EXPECT_TRUE(memcmp(&before, &env.rng_state, sizeof(Rng)) == 0);
+    return 0;
+}
+
+// spread scaling stays within [nominal / a, nominal * a] and below the obs-normalizer caps
+static int test_spread_scales_around_nominal_within_caps(void) {
+    Drive env = {0};
+    drive_test_set_default_vehicle_types(&env);
+    env.control_limit_scale_spread = 1.5f;
+    rng_seed(&env.rng_state, 11);
+    const ControlLimits *nominal = &env.vehicle_types[GENERIC_VEHICLE_TYPE_IDX].nominal_limits;
+    int scaled_up_count = 0;
+    for (int sample_idx = 0; sample_idx < 200; sample_idx++) {
+        Agent agent = {0};
+        sample_control_limits(&env, &agent);
+        EXPECT_TRUE(agent.limits.max_accel_mps2 >= nominal->max_accel_mps2 / 1.5f - 1e-5f);
+        EXPECT_TRUE(agent.limits.max_accel_mps2 <= nominal->max_accel_mps2 * 1.5f + 1e-5f);
+        EXPECT_TRUE(agent.limits.max_brake_mps2 <= -ACCEL_LONG_LIMIT[0]);
+        EXPECT_TRUE(agent.limits.max_steering_angle_rad <= STEERING_LIMIT);
+        scaled_up_count += agent.limits.max_accel_mps2 > nominal->max_accel_mps2;
+    }
+    EXPECT_TRUE(scaled_up_count > 50 && scaled_up_count < 150);
+
+    env.vehicle_randomization = 0;
+    Agent agent = {0};
+    sample_control_limits(&env, &agent);
+    EXPECT_NEAR(agent.limits.max_accel_mps2, nominal->max_accel_mps2, 0.0f);
+    return 0;
+}
+
+static int test_vehicle_type_follows_weights(void) {
+    Drive env = {0};
+    drive_test_set_default_vehicle_types(&env);
+    VehicleType *rig = drive_test_add_rig_type(&env, 3.0f);
+    rng_seed(&env.rng_state, 13);
+    int rig_count = 0;
+    const int sample_count = 4000;
+    for (int sample_idx = 0; sample_idx < sample_count; sample_idx++) {
+        rig_count += sample_vehicle_type(&env) == 1;
+    }
+    EXPECT_NEAR((float) rig_count / sample_count, 0.75f, 0.03f);
+
+    env.vehicle_randomization = 0;
+    EXPECT_EQ_INT(sample_vehicle_type(&env), GENERIC_VEHICLE_TYPE_IDX);
+    rig->weight = 0.0f;
+    env.vehicle_randomization = 1;
+    EXPECT_EQ_INT(sample_vehicle_type(&env), GENERIC_VEHICLE_TYPE_IDX);
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     RUN_TEST(test_jerk_action_clipping);
     RUN_TEST(test_dynamics_stopped_agent_clears_motion);
     RUN_TEST(test_dynamics_removed_agent_invalidated);
     RUN_TEST(test_jerk_stop_reset_keeps_driver_jerk);
+    RUN_TEST(test_per_agent_limits_bound_dynamics);
+    RUN_TEST(test_unit_spread_draws_nothing);
+    RUN_TEST(test_spread_scales_around_nominal_within_caps);
+    RUN_TEST(test_vehicle_type_follows_weights);
     return test_summary(failures);
 }

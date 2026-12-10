@@ -35,6 +35,231 @@ static int unpack_seed(PyObject *kwargs, uint64_t *seed_out) {
     return 0;
 }
 
+// Reads <name>_min / <name>_max; both must be finite with lower_bound <= min <= max <= upper_bound.
+static int unpack_range(PyObject *kwargs, const char *name, float lower_bound, float upper_bound, FloatRange *out) {
+    char min_key[RANGE_KEY_CAPACITY];
+    char max_key[RANGE_KEY_CAPACITY];
+    snprintf(min_key, sizeof(min_key), "%s_min", name);
+    snprintf(max_key, sizeof(max_key), "%s_max", name);
+    out->min_val = (float) unpack(kwargs, min_key);
+    out->max_val = (float) unpack(kwargs, max_key);
+    if (PyErr_Occurred()) {
+        return -1;
+    }
+    if (!isfinite(out->min_val) || !isfinite(out->max_val) || !(out->min_val >= lower_bound)
+        || !(out->min_val <= out->max_val) || !(out->max_val <= upper_bound)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "%s_min/%s_max must be finite with %g <= min <= max <= %g",
+            name,
+            name,
+            (double) lower_bound,
+            (double) upper_bound);
+        return -1;
+    }
+    return 0;
+}
+
+static int unpack_control_limit(
+    PyObject *kwargs,
+    const char *type_key,
+    const char *limit_name,
+    float upper_bound,
+    float *out) {
+    char key[RANGE_KEY_CAPACITY];
+    snprintf(key, sizeof(key), "%s_%s", type_key, limit_name);
+    *out = (float) unpack(kwargs, key);
+    if (PyErr_Occurred()) {
+        return -1;
+    }
+    if (!(*out >= RANGE_MIN_POSITIVE && *out <= upper_bound)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "%s must be in [%g, %g]",
+            key,
+            (double) RANGE_MIN_POSITIVE,
+            (double) upper_bound);
+        return -1;
+    }
+    return 0;
+}
+
+static int unpack_rig_geometry(PyObject *kwargs, const char *type_key, VehicleType *vehicle_type) {
+    char key[RANGE_KEY_CAPACITY];
+    snprintf(key, sizeof(key), "%s_trailer_length_m", type_key);
+    if (unpack_range(
+            kwargs,
+            key,
+            VEHICLE_RANGE_MIN_SIZE_M,
+            VEHICLE_RANGE_MAX_SIZE_M,
+            &vehicle_type->trailer_length_m)) {
+        return -1;
+    }
+    snprintf(key, sizeof(key), "%s_hitch_offset_m", type_key);
+    if (unpack_range(kwargs, key, 0.0f, VEHICLE_RANGE_MAX_SIZE_M, &vehicle_type->hitch_offset_m)) {
+        return -1;
+    }
+    snprintf(key, sizeof(key), "%s_trailer_hitch_to_axle_m", type_key);
+    if (unpack_range(
+            kwargs,
+            key,
+            RANGE_MIN_POSITIVE,
+            VEHICLE_RANGE_MAX_SIZE_M,
+            &vehicle_type->trailer_hitch_to_axle_m)) {
+        return -1;
+    }
+    if (!(vehicle_type->hitch_offset_m.max_val < 0.5f * vehicle_type->length_m.min_val)) {
+        PyErr_Format(PyExc_ValueError, "%s: hitch_offset_m max must be below half the minimum length", type_key);
+        return -1;
+    }
+    if (!(vehicle_type->trailer_length_m.min_val > 2.0f * TRAILER_KINGPIN_FROM_FRONT_M)) {
+        PyErr_Format(PyExc_ValueError, "%s: trailer_length_m min must exceed twice the kingpin offset", type_key);
+        return -1;
+    }
+    if (!(vehicle_type->trailer_hitch_to_axle_m.max_val
+          < vehicle_type->trailer_length_m.min_val - TRAILER_KINGPIN_FROM_FRONT_M)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "%s: trailer_hitch_to_axle_m max must keep the axle inside the trailer",
+            type_key);
+        return -1;
+    }
+    return 0;
+}
+
+static int unpack_vehicle_type(PyObject *kwargs, int type_idx, VehicleType *vehicle_type) {
+    char type_key[RANGE_KEY_CAPACITY];
+    char key[RANGE_KEY_CAPACITY];
+    snprintf(type_key, sizeof(type_key), "vehicle_type_%d", type_idx);
+    snprintf(key, sizeof(key), "%s_name", type_key);
+    char *name = unpack_str(kwargs, key);
+    if (name == NULL) {
+        return -1;
+    }
+    size_t name_length = strlen(name);
+    if (name_length == 0 || name_length >= VEHICLE_TYPE_NAME_CAPACITY) {
+        PyErr_Format(PyExc_ValueError, "%s must be 1-%d characters", key, VEHICLE_TYPE_NAME_CAPACITY - 1);
+        free(name);
+        return -1;
+    }
+    memcpy(vehicle_type->name, name, name_length + 1);
+    free(name);
+
+    snprintf(key, sizeof(key), "%s_weight", type_key);
+    vehicle_type->weight = (float) unpack(kwargs, key);
+    snprintf(key, sizeof(key), "%s_articulated", type_key);
+    vehicle_type->articulated = (int) unpack(kwargs, key);
+    if (PyErr_Occurred()) {
+        return -1;
+    }
+    if (!(vehicle_type->weight >= 0.0f) || !isfinite(vehicle_type->weight)) {
+        PyErr_Format(PyExc_ValueError, "%s_weight must be finite and >= 0", type_key);
+        return -1;
+    }
+
+    snprintf(key, sizeof(key), "%s_length_m", type_key);
+    if (unpack_range(kwargs, key, VEHICLE_RANGE_MIN_SIZE_M, VEHICLE_RANGE_MAX_SIZE_M, &vehicle_type->length_m)) {
+        return -1;
+    }
+    snprintf(key, sizeof(key), "%s_width_m", type_key);
+    if (unpack_range(kwargs, key, VEHICLE_RANGE_MIN_SIZE_M, VEHICLE_RANGE_MAX_SIZE_M, &vehicle_type->width_m)) {
+        return -1;
+    }
+    snprintf(key, sizeof(key), "%s_height_m", type_key);
+    if (unpack_range(kwargs, key, VEHICLE_RANGE_MIN_SIZE_M, VEHICLE_RANGE_MAX_SIZE_M, &vehicle_type->height_m)) {
+        return -1;
+    }
+
+    ControlLimits *limits = &vehicle_type->nominal_limits;
+    if (unpack_control_limit(kwargs, type_key, "max_accel_mps2", VEHICLE_RANGE_MAX_ACCEL_MPS2, &limits->max_accel_mps2)
+        || unpack_control_limit(kwargs, type_key, "max_brake_mps2", -ACCEL_LONG_LIMIT[0], &limits->max_brake_mps2)
+        || unpack_control_limit(kwargs, type_key, "max_lat_accel_mps2", ACCEL_LAT_LIMIT[1], &limits->max_lat_accel_mps2)
+        || unpack_control_limit(
+            kwargs,
+            type_key,
+            "max_steering_angle_rad",
+            STEERING_LIMIT,
+            &limits->max_steering_angle_rad)
+        || unpack_control_limit(
+            kwargs,
+            type_key,
+            "max_steering_rate_radps",
+            VEHICLE_RANGE_MAX_STEERING_RATE_RADPS,
+            &limits->max_steering_rate_radps)
+        || unpack_control_limit(
+            kwargs,
+            type_key,
+            "max_jerk_accel_mps3",
+            VEHICLE_RANGE_MAX_JERK_MPS3,
+            &limits->max_jerk_accel_mps3)
+        || unpack_control_limit(
+            kwargs,
+            type_key,
+            "max_jerk_brake_mps3",
+            VEHICLE_RANGE_MAX_JERK_MPS3,
+            &limits->max_jerk_brake_mps3)
+        || unpack_control_limit(
+            kwargs,
+            type_key,
+            "max_jerk_lat_mps3",
+            VEHICLE_RANGE_MAX_JERK_MPS3,
+            &limits->max_jerk_lat_mps3)) {
+        return -1;
+    }
+    if (vehicle_type->articulated) {
+        return unpack_rig_geometry(kwargs, type_key, vehicle_type);
+    }
+    return 0;
+}
+
+static int unpack_vehicle_types(Drive *env, PyObject *kwargs) {
+    env->vehicle_randomization = (int) unpack(kwargs, "vehicle_randomization");
+    env->num_vehicle_types = (int) unpack(kwargs, "vehicle_type_count");
+    env->control_limit_scale_spread = (float) unpack(kwargs, "control_limit_scale_spread");
+    env->max_articulation_angle_rad = (float) unpack(kwargs, "max_articulation_angle_rad");
+    if (PyErr_Occurred()) {
+        return -1;
+    }
+    if (env->num_vehicle_types < 1 || env->num_vehicle_types > MAX_VEHICLE_TYPES) {
+        PyErr_Format(PyExc_ValueError, "vehicle_type_count must be in [1, %d]", MAX_VEHICLE_TYPES);
+        return -1;
+    }
+    if (!(env->control_limit_scale_spread >= 1.0f
+          && env->control_limit_scale_spread <= MAX_CONTROL_LIMIT_SCALE_SPREAD)) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "control_limit_scale_spread must be in [1, %g]",
+            (double) MAX_CONTROL_LIMIT_SCALE_SPREAD);
+        return -1;
+    }
+    if (!(env->max_articulation_angle_rad > 0.0f && env->max_articulation_angle_rad <= (float) M_PI)) {
+        PyErr_SetString(PyExc_ValueError, "max_articulation_angle_rad must be in (0, pi]");
+        return -1;
+    }
+    float total_weight = 0.0f;
+    env->rigs_enabled = 0;
+    for (int type_idx = 0; type_idx < env->num_vehicle_types; type_idx++) {
+        VehicleType *vehicle_type = &env->vehicle_types[type_idx];
+        if (unpack_vehicle_type(kwargs, type_idx, vehicle_type) != 0) {
+            return -1;
+        }
+        total_weight += vehicle_type->weight;
+        if (vehicle_type->articulated && vehicle_type->weight > 0.0f && env->vehicle_randomization) {
+            env->rigs_enabled = 1;
+        }
+    }
+    VehicleType *generic = &env->vehicle_types[GENERIC_VEHICLE_TYPE_IDX];
+    if (strcmp(generic->name, "generic") != 0 || generic->articulated) {
+        PyErr_SetString(PyExc_ValueError, "vehicle type 0 must be the single-body 'generic' type");
+        return -1;
+    }
+    if (!(total_weight > 0.0f)) {
+        PyErr_SetString(PyExc_ValueError, "vehicle type weights must sum to a positive value");
+        return -1;
+    }
+    return 0;
+}
+
 static void my_reseed(Drive *env, uint64_t seed) {
     env->init_seed = seed;
     rng_seed(&env->seed_stream_rng, seed);
@@ -576,6 +801,9 @@ static int my_init(Drive *env, PyObject *kwargs) {
         PyErr_SetString(PyExc_ValueError, "speed limit clip must satisfy 0 < min <= max (finite)");
         return -1;
     }
+    if (unpack_vehicle_types(env, kwargs) != 0) {
+        return -1;
+    }
     env->goal_speed = (float) unpack(kwargs, "goal_speed");
     env->conditioning_accel_scale = (float) unpack(kwargs, "conditioning_accel_scale");
     env->conditioning_speed_scale = (float) unpack(kwargs, "conditioning_speed_scale");
@@ -619,6 +847,14 @@ static int my_init(Drive *env, PyObject *kwargs) {
     }
     env->replay_expert_agents = (int) unpack(kwargs, "replay_expert_agents");
     env->simulation_mode = (int) unpack(kwargs, "simulation_mode");
+    if (env->rigs_enabled
+        && (env->simulation_mode != SIMULATION_MODE_GIGAFLOW || env->cosim_partner_slots > 0
+            || env->sdc_controller != CONTROLLER_POLICY || env->non_sdc_controller != CONTROLLER_POLICY)) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "articulated vehicle types need gigaflow simulation_mode, policy controllers and no cosim_partner_slots");
+        return -1;
+    }
     if (env->scripted_pedestrian_slots > 0
         && (env->simulation_mode != SIMULATION_MODE_GIGAFLOW || env->cosim_partner_slots > 0)) {
         PyErr_SetString(
@@ -738,6 +974,38 @@ static int my_episode_to_dict(PyObject *dict, Drive *env) {
     return 0;
 }
 
+// Log fields arrive divided by the agent count, so a type's count is its share and sums divide into per-type rates.
+static void log_vehicle_types(PyObject *dict, Drive *env, Log *log) {
+    int positive_type_count = 0;
+    for (int type_idx = 0; type_idx < env->num_vehicle_types; type_idx++) {
+        positive_type_count += env->vehicle_types[type_idx].weight > 0.0f;
+    }
+    if (!env->vehicle_randomization || positive_type_count < 2) {
+        return;
+    }
+    char key[RANGE_KEY_CAPACITY + VEHICLE_TYPE_NAME_CAPACITY];
+    for (int type_idx = 0; type_idx < env->num_vehicle_types; type_idx++) {
+        const char *name = env->vehicle_types[type_idx].name;
+        float share = log->vehicle_type_count[type_idx];
+        if (env->vehicle_types[type_idx].weight <= 0.0f) {
+            continue;
+        }
+        snprintf(key, sizeof(key), "vehicle_type/%s/share", name);
+        assign_to_dict(dict, key, share);
+        if (share <= 0.0f) {
+            continue;
+        }
+        snprintf(key, sizeof(key), "vehicle_type/%s/collision_rate", name);
+        assign_to_dict(dict, key, log->vehicle_type_collision[type_idx] / share);
+        snprintf(key, sizeof(key), "vehicle_type/%s/offroad_rate", name);
+        assign_to_dict(dict, key, log->vehicle_type_offroad[type_idx] / share);
+        snprintf(key, sizeof(key), "vehicle_type/%s/score", name);
+        assign_to_dict(dict, key, log->vehicle_type_score[type_idx] / share);
+        snprintf(key, sizeof(key), "vehicle_type/%s/episode_return", name);
+        assign_to_dict(dict, key, log->vehicle_type_episode_return[type_idx] / share);
+    }
+}
+
 static void my_log(PyObject *dict, Drive *env, Log *log, float n) {
     float total_distance_travelled = log->total_distance_travelled * n;
     float total_infractions = roundf(log->total_infractions * n);
@@ -748,6 +1016,12 @@ static void my_log(PyObject *dict, Drive *env, Log *log, float n) {
     assign_to_dict(dict, "pedestrian_crossings", log->pedestrian_crossings);
     assign_to_dict(dict, "pedestrian_bystanders", log->pedestrian_bystanders);
     assign_to_dict(dict, "offroad_rate", log->offroad_rate);
+    if (env->rigs_enabled) {
+        assign_to_dict(dict, "trailer_collision_rate", log->trailer_collision_rate);
+        assign_to_dict(dict, "trailer_offroad_rate", log->trailer_offroad_rate);
+        assign_to_dict(dict, "articulation_limit_rate", log->articulation_limit_rate);
+    }
+    log_vehicle_types(dict, env, log);
     assign_to_dict(dict, "episode_length", log->episode_length);
     assign_to_dict(dict, "collision_rate", log->collision_rate);
     assign_to_dict(dict, "episode_return", log->episode_return);

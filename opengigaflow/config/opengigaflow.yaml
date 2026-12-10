@@ -45,6 +45,103 @@ env:
   speed_limit_random_delta_mps: 9.72
   speed_limit_random_min_mps: 1.39
   speed_limit_random_max_mps: 36.11
+  # Vehicle types: each gigaflow spawn draws a type by weight, then its size uniformly within the type's [min, max].
+  # Each control limit = the type's nominal value * X(a), X(a) = 0.5 U(1/a, 1) + 0.5 U(1, a) with
+  # a = control_limit_scale_spread (1 disables), capped at the ego obs normalizers (brake 5, lat accel 4, steer 0.667).
+  # Limits and type are hidden from the policy. Type 0 must be "generic": replay agents and eval use it.
+  # vehicle_randomization false: every agent is generic at its nominal limits. Articulated types need gigaflow mode
+  # and policy controllers; the trailer is a separate box behind the hitch (tractor center -> hitch offset).
+  vehicle_randomization: true
+  control_limit_scale_spread: 1.0
+  vehicle_types:
+    - name: generic
+      weight: 1.0
+      articulated: false
+      length_m: [0.8, 7.0]
+      width_m: [0.8, 3.0]
+      height_m: [1.5, 1.5]
+      max_accel_mps2: 2.5
+      max_brake_mps2: 5.0
+      max_lat_accel_mps2: 4.0
+      max_steering_angle_rad: 0.55
+      max_steering_rate_radps: 0.6
+      max_jerk_accel_mps3: 4.0
+      max_jerk_brake_mps3: 15.0
+      max_jerk_lat_mps3: 4.0
+    - name: car
+      weight: 0.0
+      articulated: false
+      length_m: [3.8, 4.9]
+      width_m: [1.7, 1.9]
+      height_m: [1.4, 1.6]
+      max_accel_mps2: 2.5
+      max_brake_mps2: 5.0
+      max_lat_accel_mps2: 4.0
+      max_steering_angle_rad: 0.55
+      max_steering_rate_radps: 0.6
+      max_jerk_accel_mps3: 4.0
+      max_jerk_brake_mps3: 15.0
+      max_jerk_lat_mps3: 4.0
+    - name: van
+      weight: 0.0
+      articulated: false
+      length_m: [4.8, 5.5]
+      width_m: [1.9, 2.1]
+      height_m: [1.9, 2.4]
+      max_accel_mps2: 2.0
+      max_brake_mps2: 4.5
+      max_lat_accel_mps2: 3.5
+      max_steering_angle_rad: 0.5
+      max_steering_rate_radps: 0.5
+      max_jerk_accel_mps3: 3.5
+      max_jerk_brake_mps3: 12.0
+      max_jerk_lat_mps3: 3.5
+    - name: truck
+      weight: 0.0
+      articulated: false
+      length_m: [7.0, 10.0]
+      width_m: [2.4, 2.55]
+      height_m: [3.0, 3.6]
+      max_accel_mps2: 1.2
+      max_brake_mps2: 4.0
+      max_lat_accel_mps2: 2.0
+      max_steering_angle_rad: 0.55
+      max_steering_rate_radps: 0.4
+      max_jerk_accel_mps3: 2.5
+      max_jerk_brake_mps3: 8.0
+      max_jerk_lat_mps3: 2.5
+    - name: bus
+      weight: 0.0
+      articulated: false
+      length_m: [10.0, 12.5]
+      width_m: [2.5, 2.55]
+      height_m: [3.0, 3.3]
+      max_accel_mps2: 1.2
+      max_brake_mps2: 4.0
+      max_lat_accel_mps2: 2.0
+      max_steering_angle_rad: 0.6
+      max_steering_rate_radps: 0.4
+      max_jerk_accel_mps3: 2.5
+      max_jerk_brake_mps3: 8.0
+      max_jerk_lat_mps3: 2.0
+    - name: tractor_trailer
+      weight: 0.0
+      articulated: true
+      length_m: [6.0, 7.0]
+      width_m: [2.4, 2.6]
+      height_m: [3.5, 4.0]
+      trailer_length_m: [10.0, 13.6]
+      hitch_offset_m: [1.5, 2.5]
+      trailer_hitch_to_axle_m: [7.0, 8.5]
+      max_accel_mps2: 0.8
+      max_brake_mps2: 3.5
+      max_lat_accel_mps2: 1.5
+      max_steering_angle_rad: 0.55
+      max_steering_rate_radps: 0.3
+      max_jerk_accel_mps3: 2.0
+      max_jerk_brake_mps3: 8.0
+      max_jerk_lat_mps3: 2.0
+  max_articulation_angle_rad: 1.22
   # Collision behavior - options: "ignore", "stop"
   collision_behavior: stop
   # Offroad behavior - options: "ignore", "stop"

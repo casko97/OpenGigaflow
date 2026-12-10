@@ -46,6 +46,7 @@ CLEAN_EVAL_OVERRIDES = {
     "speed_limit_random_prob": 0.0,
     "stagger_first_episode": False,
     "scripted_pedestrian_ratio": 0.0,
+    "vehicle_randomization": False,
 }
 
 

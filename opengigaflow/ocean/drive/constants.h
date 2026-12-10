@@ -65,6 +65,11 @@
 #define CONTROLLER_IDM 3
 #define CONTROLLER_PDM 4
 
+// Articulated rigs: a policy tractor pulls a trailer held in its own static agent slot
+#define RIG_ROLE_NONE 0
+#define RIG_ROLE_TRACTOR 1
+#define RIG_ROLE_TRAILER 2
+
 // Episode generation
 #define SIMULATION_MODE_GIGAFLOW 0
 #define SIMULATION_MODE_REPLAY 1
@@ -89,13 +94,20 @@
 #define MAX_STEERING_ANGLE_RAD 0.55f
 #define MAX_STEERING_RATE_RADPS 0.6f
 #define WHEELBASE_LENGTH_RATIO 0.6f
-static const float ACCEL_LONG_LIMIT[2] = {-5.0f, 2.5f};
-static const float ACCEL_LAT_LIMIT[2] = {-4.0f, 4.0f};
+#define DEFAULT_MAX_ACCEL_MPS2 2.5f
+#define DEFAULT_MAX_BRAKE_MPS2 5.0f
+#define DEFAULT_MAX_LAT_ACCEL_MPS2 4.0f
+#define DEFAULT_MAX_JERK_ACCEL_MPS3 4.0f
+#define DEFAULT_MAX_JERK_BRAKE_MPS3 15.0f
+#define DEFAULT_MAX_JERK_LAT_MPS3 4.0f
+static const float ACCEL_LONG_LIMIT[2] = {-DEFAULT_MAX_BRAKE_MPS2, DEFAULT_MAX_ACCEL_MPS2};
+static const float ACCEL_LAT_LIMIT[2] = {-DEFAULT_MAX_LAT_ACCEL_MPS2, DEFAULT_MAX_LAT_ACCEL_MPS2};
 
 #define NUM_JERK_LONG_ACTIONS 4
 #define NUM_JERK_LAT_ACTIONS 3
-static const float JERK_LONG[NUM_JERK_LONG_ACTIONS] = {-15.0f, -4.0f, 0.0f, 4.0f};
-static const float JERK_LAT[NUM_JERK_LAT_ACTIONS] = {-4.0f, 0.0f, 4.0f};
+static const float JERK_LONG[NUM_JERK_LONG_ACTIONS]
+    = {-DEFAULT_MAX_JERK_BRAKE_MPS3, -4.0f, 0.0f, DEFAULT_MAX_JERK_ACCEL_MPS3};
+static const float JERK_LAT[NUM_JERK_LAT_ACTIONS] = {-DEFAULT_MAX_JERK_LAT_MPS3, 0.0f, DEFAULT_MAX_JERK_LAT_MPS3};
 
 // exported for alpasim-training, which reads the steering obs normalizer as STEERING_VALUES[-1]
 #define NUM_STEERING_ACTIONS 9
@@ -144,6 +156,23 @@ static const float STEERING_VALUES[NUM_STEERING_ACTIONS]
 #define REPLAY_SPAWN_LONGITUDINAL_CLEARANCE_M SPAWN_CLEARANCE_M // Gap needed to other cars in front of and behind
 #define REPLAY_MAX_CONTROLLED_LENGTH_M 6.0f                     // Longer vehicles (trucks, buses) are made static
 #define REPLAY_SPAWN_MAX_LANE_DISTANCE_M 2.5f                   // Car must be this close to a lane center line
+
+// Accepted bounds for the configurable vehicle type table
+#define MAX_VEHICLE_TYPES 8
+#define GENERIC_VEHICLE_TYPE_IDX 0
+#define VEHICLE_TYPE_NAME_CAPACITY 32
+#define MAX_CONTROL_LIMIT_SCALE_SPREAD 3.0f
+#define RANGE_KEY_CAPACITY 64
+#define RANGE_MIN_POSITIVE 1e-3f
+#define VEHICLE_RANGE_MIN_SIZE_M 0.1f
+#define VEHICLE_RANGE_MAX_SIZE_M 30.0f
+#define VEHICLE_RANGE_MAX_ACCEL_MPS2 10.0f
+#define VEHICLE_RANGE_MAX_STEERING_RATE_RADPS 3.0f
+#define VEHICLE_RANGE_MAX_JERK_MPS3 50.0f
+#define TRAILER_KINGPIN_FROM_FRONT_M 1.0f // hitch point measured back from the trailer's front bumper
+#define TRAILER_SUBSTEP_MAX_DISTANCE_M 0.25f
+#define TRAILER_SUBSTEP_MAX_SECONDS 0.02f
+#define TRAILER_MAX_SUBSTEPS 64
 
 // Scripted pedestrians: one behaviour per appearance, drawn with the PEDESTRIAN_*_PROB shares
 #define PEDESTRIAN_STATE_IDLE 0        // hidden, cooldown running

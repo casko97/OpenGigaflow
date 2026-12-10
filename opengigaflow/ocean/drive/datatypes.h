@@ -18,6 +18,48 @@ static inline int is_road_grid_candidate(int type) {
     return is_road_lane(type) || is_road_edge(type);
 }
 
+typedef struct {
+    float min_val;
+    float max_val;
+} FloatRange;
+
+// accelerations and jerks are magnitudes; the signed limits are applied in move_dynamics
+typedef struct {
+    float max_accel_mps2;
+    float max_brake_mps2;
+    float max_lat_accel_mps2;
+    float max_steering_angle_rad;
+    float max_steering_rate_radps;
+    float max_jerk_accel_mps3;
+    float max_jerk_brake_mps3;
+    float max_jerk_lat_mps3;
+} ControlLimits;
+
+static const ControlLimits DEFAULT_CONTROL_LIMITS = {
+    .max_accel_mps2 = DEFAULT_MAX_ACCEL_MPS2,
+    .max_brake_mps2 = DEFAULT_MAX_BRAKE_MPS2,
+    .max_lat_accel_mps2 = DEFAULT_MAX_LAT_ACCEL_MPS2,
+    .max_steering_angle_rad = MAX_STEERING_ANGLE_RAD,
+    .max_steering_rate_radps = MAX_STEERING_RATE_RADPS,
+    .max_jerk_accel_mps3 = DEFAULT_MAX_JERK_ACCEL_MPS3,
+    .max_jerk_brake_mps3 = DEFAULT_MAX_JERK_BRAKE_MPS3,
+    .max_jerk_lat_mps3 = DEFAULT_MAX_JERK_LAT_MPS3,
+};
+
+// Generic is type 0: replay agents, eval spawns and zero-initialized agents all use it
+typedef struct {
+    char name[VEHICLE_TYPE_NAME_CAPACITY];
+    float weight; // relative spawn frequency
+    int articulated;
+    FloatRange length_m; // tractor length for articulated types
+    FloatRange width_m;  // shared by tractor and trailer
+    FloatRange height_m;
+    FloatRange trailer_length_m;
+    FloatRange hitch_offset_m;
+    FloatRange trailer_hitch_to_axle_m;
+    ControlLimits nominal_limits;
+} VehicleType;
+
 struct Agent {
     int id;
     int type;
@@ -99,6 +141,15 @@ struct Agent {
     float jerk_lat;
     float steering_angle;
     float wheelbase;
+    ControlLimits limits;
+    int vehicle_type_idx;
+
+    int rig_role;             // RIG_ROLE_*; zero-initialized agents are single-body
+    int rig_partner_idx;      // tractor: its trailer's slot; trailer: its tractor's slot; unused for RIG_ROLE_NONE
+    float hitch_offset_m;     // tractor: center to hitch, measured backwards along its heading
+    float hitch_to_axle_m;    // trailer: hitch to axle
+    float hitch_to_center_m;  // trailer: hitch to box center
+    int articulation_clamped; // trailer: 1 if the last step hit the articulation limit
 
     float reward_coefs[NUM_REWARD_COEFS];
 

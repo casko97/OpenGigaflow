@@ -438,12 +438,12 @@ def render_interactive_replay_zlib(replay_path, filename):
             <div id="warn-row"></div>
             <div class="speed-block"><span id="tel-speed" class="speed-num">0.0</span><span class="speed-unit">km/h</span></div>
             <div class="grid">
-                <div class="item"><span class="name">steer &#176;</span><span class="num" id="tel-st">0.0</span></div>
+                <div class="item"><span class="name">steer &#176; (+L / &#8722;R)</span><span class="num" id="tel-st">0.0</span></div>
                 <div class="item"><span class="name">lane</span><span class="num" id="tel-lane">-1</span></div>
                 <div class="item"><span class="name">accel lon</span><span class="num" id="tel-al">0</span></div>
-                <div class="item"><span class="name">accel lat</span><span class="num" id="tel-alat">0</span></div>
+                <div class="item"><span class="name">accel lat (+L / &#8722;R)</span><span class="num" id="tel-alat">0</span></div>
                 <div class="item"><span class="name">jerk lon</span><span class="num" id="tel-jl">0</span></div>
-                <div class="item"><span class="name">jerk lat</span><span class="num" id="tel-jlat">0</span></div>
+                <div class="item"><span class="name">jerk lat (+L / &#8722;R)</span><span class="num" id="tel-jlat">0</span></div>
             </div>
             <div class="label">Position x / y / heading</div>
             <div class="mono dim" style="font-size:11.5px"><span id="tel-x">0</span>, <span id="tel-y">0</span>, <span id="tel-h">0</span></div>
@@ -1079,11 +1079,12 @@ self.onmessage = async event => {
                 const rows = JLONG, cols = JLAT;
                 const heatGrid = cellClass => {
                     let grid = `<div class="heat" style="grid-template-columns:auto repeat(${cols.length},1fr)">`;
-                    grid += '<div class="heat-lab"></div>' + cols.map(v=>`<div class="heat-lab">${v.toFixed(1)}</div>`).join('');
-                    for (let r=0;r<rows.length;r++) { grid += `<div class="heat-lab">${rows[r].toFixed(1)}</div>`; for (let cI=0;cI<cols.length;cI++) grid += `<div class="heat-cell ${cellClass}"></div>`; }
+                    // jerk_lat columns drawn positive (left) to negative (right)
+                    grid += '<div class="heat-lab"></div>' + cols.map(v=>`<div class="heat-lab">${v > 0 ? '+' + v.toFixed(1) + ' L' : v < 0 ? v.toFixed(1) + ' R' : v.toFixed(1)}</div>`).reverse().join('');
+                    for (let r=0;r<rows.length;r++) { grid += `<div class="heat-lab">${rows[r].toFixed(1)}</div>`; for (let cI=cols.length-1;cI>=0;cI--) grid += `<div class="heat-cell ${cellClass}" data-action="${r*cols.length+cI}"></div>`; }
                     return grid + '</div>';
                 };
-                html += heatGrid('policy-heat-cell') + '<div class="heat-cap">policy probability · jerk_long &#8595; / jerk_lat &#8594;</div>';
+                html += heatGrid('policy-heat-cell') + '<div class="heat-cap">policy probability · jerk_long &#8595; / jerk_lat &#8592; left (+) &#183; right (&#8722;) &#8594;</div>';
                 if (C.shadow_action_risks) {
                     html += heatGrid('safety-q-heat-cell') + '<div class="heat-cap">safety critic Q-risk · green lower / red higher (per-step scale)</div>';
                 }
@@ -1108,8 +1109,8 @@ self.onmessage = async event => {
                 rewardCells: [...rg.querySelectorAll('.num')],
                 coefCells: [...kg.querySelectorAll('.num')],
                 polV: pol.querySelector('[data-pol=v]'), polE: pol.querySelector('[data-pol=e]'),
-                heat: [...pol.querySelectorAll('.policy-heat-cell')],
-                safetyQHeat: [...pol.querySelectorAll('.safety-q-heat-cell')],
+                heat: [...pol.querySelectorAll('.policy-heat-cell')].sort((a,b)=>a.dataset.action-b.dataset.action),
+                safetyQHeat: [...pol.querySelectorAll('.safety-q-heat-cell')].sort((a,b)=>a.dataset.action-b.dataset.action),
                 acts: [...pol.querySelectorAll('.pol-act')], means: [...pol.querySelectorAll('.pol-mean')], stds: [...pol.querySelectorAll('.pol-std')],
                 egoObs: [...eg.querySelectorAll('.num')],
                 condObs: [...cg.querySelectorAll('.num')],

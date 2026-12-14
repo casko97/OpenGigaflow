@@ -75,9 +75,7 @@ from torch.utils.cpp_extension import CUDA_HOME, ROCM_HOME  # noqa: E402
 
 # assumes the op was built with its CUDA kernel whenever torch finds a CUDA / HIP toolkit at import (as setup.py does)
 ADVANTAGE_CUDA = bool(CUDA_HOME or ROCM_HOME)
-TRAINER_STATE_VERSION = 4
-SAFETY_CRITIC_SIDECAR_PREFIX = "safety_critic_"
-SAFETY_SEED_STREAM = 1
+TRAINER_STATE_VERSION = 3
 HIDDEN_DASHBOARD_METRICS = {
     "comfort_score",
     "driving_direction_score",
@@ -144,7 +142,7 @@ def logits_to_float(logits):
 
 
 class PPOTrainer:
-    def __init__(self, config, vecenv, policy, logger=None, safety_critic=None, safety_seed=None):
+    def __init__(self, config, vecenv, policy, logger=None, safety_critic=None):
         allow_tf32 = config["tf32"]
         torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
@@ -218,6 +216,7 @@ class PPOTrainer:
         self.values = torch.zeros(segments, horizon, device=device)
         self.logprobs = torch.zeros(segments, horizon, device=device)
         self.rewards = torch.zeros(segments, horizon, device=device)
+        self.safety_costs = torch.zeros(segments, horizon, device=device)
         self.safety_active_hazards = torch.zeros(segments, horizon, device=device)
         self.safety_target_costs = torch.zeros(segments, horizon, device=device)
         self.safety_values = torch.zeros(segments, horizon, device=device)
@@ -251,6 +250,26 @@ class PPOTrainer:
             weight_decay=config["adam_weight_decay"],
         )
         self.optimizer = optimizer
+        self.safety_critic = safety_critic
+        self.safety_updater = None
+        if safety_critic is not None:
+            safety_optimizer = torch.optim.AdamW(
+                safety_critic.parameters(),
+                lr=config["learning_rate"],
+                betas=(config["adam_beta1"], config["adam_beta2"]),
+                eps=config["adam_eps"],
+                weight_decay=config["adam_weight_decay"],
+            )
+            self.safety_updater = SafetyCriticUpdater(
+                safety_critic,
+                safety_optimizer,
+                SafetyRolloutFIFO(config["safety"]["rollout_capacity"]),
+                self.minibatch_size,
+                config["update_epochs"],
+                config["safety"]["positive_fraction"],
+                config["max_grad_norm"],
+            )
+
         critic_params = [param for name, param in self.policy.named_parameters() if "critic" in name]
         critic_param_ids = {id(param) for param in critic_params}
         actor_params = [param for param in self.policy.parameters() if id(param) not in critic_param_ids]
@@ -287,31 +306,6 @@ class PPOTrainer:
         self.amp_context = contextlib.nullcontext()
         if use_cuda and precision == "bfloat16":
             self.amp_context = torch.amp.autocast(device_type="cuda", dtype=getattr(torch, precision))
-
-        self.safety_critic = safety_critic
-        self.safety_updater = None
-        if safety_critic is not None:
-            safety_config = config["safety"]
-            dt_seconds = vecenv.driver_env.dt
-            self.safety_gamma = safety_discount(dt_seconds, safety_config["horizon_seconds"])
-            self.safety_gae_lambda = safety_config["gae_lambda"]
-            self.safety_horizon_steps = math.ceil(safety_config["horizon_seconds"] / dt_seconds)
-            safety_optimizer = torch.optim.AdamW(
-                safety_critic.parameters(),
-                lr=safety_config["learning_rate"],
-                betas=(config["adam_beta1"], config["adam_beta2"]),
-                eps=config["adam_eps"],
-                weight_decay=config["adam_weight_decay"],
-            )
-            self.safety_updater = SafetyCriticUpdater(
-                safety_critic,
-                safety_optimizer,
-                self.minibatch_size,
-                config["update_epochs"],
-                config["max_grad_norm"],
-                torch.Generator().manual_seed(safety_seed),
-                self.amp_context,
-            )
 
         self.config = config
         self.vecenv = vecenv
@@ -350,7 +344,9 @@ class PPOTrainer:
                 raise ValueError(f"{path} has no safety critic state")
             base_policy(self.safety_critic).load_state_dict(safety_state["state_dict"])
             self.safety_updater.optimizer.load_state_dict(safety_state["optimizer_state_dict"])
-            self.safety_updater.generator.set_state(safety_state["generator_state"])
+            self.safety_updater.fifo.rollouts = deque(
+                safety_state["fifo_rollouts"], maxlen=self.safety_updater.fifo.rollout_capacity
+            )
         self.epoch = state["epoch"]
         self.global_step = state["global_step"]
         self.last_log_step = self.global_step
@@ -385,7 +381,7 @@ class PPOTrainer:
         full_rows = 0
         while full_rows < self.segments:
             profile("env", epoch)
-            o, r, d, t, info, env_id, mask, _ = self.vecenv.recv()
+            o, r, d, t, info, env_id, mask, safety_costs = self.vecenv.recv()
 
             profile("eval_misc", epoch)
             env_id = slice(env_id[0], env_id[-1] + 1)
@@ -396,6 +392,7 @@ class PPOTrainer:
             # .float() is a no-op for float32 rollouts and widens float16 ones
             o_device = torch.as_tensor(o).to(device=device, dtype=self.observations.dtype, non_blocking=True).float()
             r = torch.as_tensor(r).to(device)
+            safety_costs = torch.as_tensor(safety_costs).to(device)
             safety_active_hazards = torch.as_tensor(self.vecenv.safety_active_hazards).to(device)
             safety_target_costs = safety_active_hazards
             d = torch.as_tensor(d).to(device)
@@ -407,11 +404,13 @@ class PPOTrainer:
             with torch.no_grad(), self.amp_context:
                 logits, value = self.policy.forward_eval(o_device)
                 logits = logits_to_float(logits)
-                safety_value = None
-                if self.safety_critic is not None:
-                    safety_value = drive_torch.expected_safety_cost(self.safety_critic(o_device), logits)
                 action, logprob, _, cont_action = opengigaflow.pytorch.sample_logits(
                     logits, env_continuous=True, policy=self.uncompiled_policy
+                )
+                safety_value = (
+                    safety_action_values(self.safety_critic(o_device), action)
+                    if self.safety_critic is not None
+                    else None
                 )
                 if config["normalize_rewards"]:
                     r = torch.sign(r) * torch.log1p(torch.abs(r))
@@ -434,14 +433,10 @@ class PPOTrainer:
                             trunc_mask.to(safety_target_costs.dtype) * config["safety"]["discount"] * safety_value
                         )
                 self.rewards[batch_rows, l] = r
+                self.safety_costs[batch_rows, l] = safety_costs
                 self.safety_active_hazards[batch_rows, l] = safety_active_hazards
                 self.safety_target_costs[batch_rows, l] = safety_target_costs
                 if safety_value is not None:
-                    # (1 - gamma_c) scaling keeps Q_c in [0, 1]: a discounted fraction of time in hazard
-                    scaled_hazards = (1.0 - self.safety_gamma) * safety_active_hazards
-                    if trunc_mask is not None:
-                        scaled_hazards = scaled_hazards + trunc_mask * self.safety_gamma * safety_value
-                    self.safety_scaled_hazards[batch_rows, l] = scaled_hazards
                     self.safety_values[batch_rows, l] = safety_value
                 self.terminals[batch_rows, l] = done_mask.bool()
                 self.values[batch_rows, l] = value.flatten().float()
@@ -501,7 +496,13 @@ class PPOTrainer:
                 config["safety"]["discount"],
             )
             losses.update(
-                self.safety_updater.update(self.observations, safety_returns, self.safety_active_hazards, self.masks)
+                self.safety_updater.update(
+                    self.observations,
+                    self.actions,
+                    safety_returns,
+                    self.safety_active_hazards,
+                    self.masks,
+                )
             )
         self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch)
 
@@ -812,8 +813,6 @@ class PPOTrainer:
         # fixed name: a chained eval job finds the final model without knowing the last epoch
         path = os.path.join(self.config["data_dir"], self.config["final_model_name"])
         shutil.copy(model_path, path)
-        if self.safety_updater is not None:
-            shutil.copy(safety_critic_sidecar_path(model_path), safety_critic_sidecar_path(path))
         return path
 
     def save_checkpoint(self):
@@ -828,12 +827,9 @@ class PPOTrainer:
         model_path = os.path.join(models_dir, model_name)
         if not os.path.exists(model_path):
             torch.save(self.uncompiled_policy.state_dict(), model_path)
-        if self.safety_updater is not None and not os.path.exists(safety_critic_sidecar_path(model_path)):
-            torch.save(base_policy(self.safety_critic).state_dict(), safety_critic_sidecar_path(model_path))
         for old_model_path in glob.glob(os.path.join(models_dir, "model_*.pt")):
             if old_model_path != model_path:
                 os.remove(old_model_path)
-        remove_stale_safety_critic_sidecars(models_dir, "model_*.pt", model_path)
 
         current_score = self.last_stats.get("score", -float("inf"))
         new_best = current_score > self.best_score
@@ -860,7 +856,7 @@ class PPOTrainer:
             state["safety_critic"] = {
                 "state_dict": base_policy(self.safety_critic).state_dict(),
                 "optimizer_state_dict": self.safety_updater.optimizer.state_dict(),
-                "generator_state": self.safety_updater.generator.get_state(),
+                "fifo_rollouts": list(self.safety_updater.fifo.rollouts),
             }
         state_path = os.path.join(path, "trainer_state.pt")
         torch.save(state, state_path + ".tmp")
@@ -870,14 +866,9 @@ class PPOTrainer:
             best_state_file = os.path.join(path, f"best_models/best_trainer_state_{self.epoch:06d}.pt")
             os.makedirs(os.path.dirname(best_state_file), exist_ok=True)
             shutil.copy(model_path, best_state_file)
-            if self.safety_updater is not None:
-                shutil.copy(safety_critic_sidecar_path(model_path), safety_critic_sidecar_path(best_state_file))
             for old_best_path in glob.glob(os.path.join(path, "best_models", "best_trainer_state_*.pt")):
                 if old_best_path != best_state_file:
                     os.remove(old_best_path)
-            remove_stale_safety_critic_sidecars(
-                os.path.dirname(best_state_file), "best_trainer_state_*.pt", best_state_file
-            )
             print(f"New best model saved at epoch {self.epoch} with score {self.best_score:.4f}")
 
         return model_path
@@ -1010,6 +1001,19 @@ def compute_safety_returns(safety_values, safety_active_hazards, terminals, mask
     return (safety_advantages + safety_values).masked_fill(~masks, 0.0)
 
 
+def safety_action_values(action_costs, actions):
+    """Select Q_safety(s, a) for the discrete actions actually executed.
+
+    A one-output critic is accepted only for evaluating legacy scalar-value
+    checkpoints. New critics always have one output for every discrete action.
+    """
+    if action_costs.ndim != 2:
+        raise ValueError(f"safety critic outputs must have shape [batch, action], got {tuple(action_costs.shape)}")
+    if action_costs.shape[1] == 1:
+        return action_costs.flatten()
+    return action_costs.gather(1, actions.long().reshape(-1, 1)).flatten()
+
+
 class SafetyRolloutFIFO:
     """CPU-resident, critic-only rollout history with safety-balanced sampling."""
 
@@ -1031,19 +1035,22 @@ class SafetyRolloutFIFO:
     def positive_row_count(self):
         return sum(rollout["positive_indices"].numel() for rollout in self.rollouts)
 
-    def append(self, observations, safety_returns, active_hazards, masks):
+    def append(self, observations, actions, safety_returns, active_hazards, masks):
         flat_observations = observations.reshape(-1, *observations.shape[2:])
+        flat_actions = actions.reshape(-1)
         flat_returns = safety_returns.reshape(-1)
         flat_active_hazards = active_hazards.reshape(-1)
         valid_indices = torch.nonzero(masks.reshape(-1), as_tuple=False).flatten()
         if valid_indices.numel() == 0:
             return
         valid_observations = flat_observations[valid_indices].detach().to(device="cpu")
+        valid_actions = flat_actions[valid_indices].detach().to(device="cpu", dtype=torch.long)
         valid_returns = flat_returns[valid_indices].detach().to(device="cpu", dtype=torch.float32)
         valid_active_hazards = flat_active_hazards[valid_indices].detach().to(device="cpu", dtype=torch.bool)
         self.rollouts.append(
             {
                 "observations": valid_observations,
+                "actions": valid_actions,
                 "returns": valid_returns,
                 "positive_indices": torch.nonzero(valid_active_hazards, as_tuple=False).flatten(),
             }
@@ -1056,13 +1063,14 @@ class SafetyRolloutFIFO:
         ]
         total_count = sum(counts)
         if count == 0:
-            return None, None
+            return None, None, None
         if total_count == 0:
             raise ValueError("cannot sample positive safety rows from an all-safe FIFO")
 
         selected = torch.randint(total_count, (count,))
         cumulative = 0
         observation_chunks = []
+        action_chunks = []
         return_chunks = []
         for rollout, rollout_count in zip(self.rollouts, counts, strict=True):
             next_cumulative = cumulative + rollout_count
@@ -1072,8 +1080,9 @@ class SafetyRolloutFIFO:
                 continue
             row_indices = rollout["positive_indices"][selected_here] if positive_only else selected_here
             observation_chunks.append(rollout["observations"][row_indices])
+            action_chunks.append(rollout["actions"][row_indices])
             return_chunks.append(rollout["returns"][row_indices])
-        return torch.cat(observation_chunks), torch.cat(return_chunks)
+        return torch.cat(observation_chunks), torch.cat(action_chunks), torch.cat(return_chunks)
 
     def sample(self, batch_size, positive_fraction, device):
         if batch_size <= 0:
@@ -1086,72 +1095,70 @@ class SafetyRolloutFIFO:
         requested_positive = int(round(batch_size * positive_fraction))
         positive_count = requested_positive if self.positive_row_count else 0
         uniform_count = batch_size - positive_count
-        positive_observations, positive_returns = self._sample_rows(positive_count, positive_only=True)
-        uniform_observations, uniform_returns = self._sample_rows(uniform_count, positive_only=False)
+        positive_observations, positive_actions, positive_returns = self._sample_rows(positive_count, positive_only=True)
+        uniform_observations, uniform_actions, uniform_returns = self._sample_rows(uniform_count, positive_only=False)
         observations = torch.cat([tensor for tensor in (positive_observations, uniform_observations) if tensor is not None])
+        actions = torch.cat([tensor for tensor in (positive_actions, uniform_actions) if tensor is not None])
         returns = torch.cat([tensor for tensor in (positive_returns, uniform_returns) if tensor is not None])
         permutation = torch.randperm(batch_size)
-        return observations[permutation].to(device), returns[permutation].to(device), positive_count
+        return observations[permutation].to(device), actions[permutation].to(device), returns[permutation].to(device), positive_count
 
 
 class SafetyCriticUpdater:
-    """Fit Q_c(o, a_taken) to on-policy lambda-returns over every valid row of the current rollout."""
+    """Optimize only a standalone safety critic from the critic-only FIFO."""
 
-    def __init__(self, critic, optimizer, minibatch_size, update_epochs, max_grad_norm, generator, amp_context):
+    def __init__(self, critic, optimizer, fifo, minibatch_size, update_epochs, positive_fraction, max_grad_norm):
         self.critic = critic
         self.optimizer = optimizer
+        self.fifo = fifo
         self.minibatch_size = minibatch_size
         self.update_epochs = update_epochs
+        self.positive_fraction = positive_fraction
         self.max_grad_norm = max_grad_norm
 
-    def update(self, observations, safety_returns, active_hazards, masks):
-        self.fifo.append(observations, safety_returns, active_hazards, masks)
+    def update(self, observations, actions, safety_returns, active_hazards, masks):
+        self.fifo.append(observations, actions, safety_returns, active_hazards, masks)
         valid_count = masks.sum().item()
         if valid_count == 0:
-            return stats
+            return {"safety_critic_updates": 0, "safety_critic_fifo_rows": self.fifo.row_count}
 
-        flat_observations = observations.reshape(-1, *observations.shape[2:])
-        flat_actions = actions.reshape(-1).long()
-        flat_returns = safety_returns.reshape(-1)
-        flat_labels = hazard_labels.reshape(-1)
-        update_count = 0
-        loss_sum = torch.zeros((), device=flat_returns.device)
-        residual_square_sum = torch.zeros((), device=flat_returns.device)
-        for _ in range(self.update_epochs):
-            permutation = torch.randperm(valid_count, generator=self.generator).to(valid_indices.device)
-            shuffled_indices = valid_indices[permutation]
-            for start in range(0, valid_count, self.minibatch_size):
-                minibatch_indices = shuffled_indices[start : start + self.minibatch_size]
-                minibatch_returns = flat_returns[minibatch_indices]
-                with self.amp_context:
-                    cost_logits = self.critic(flat_observations[minibatch_indices].float())
-                taken_logits = cost_logits.float().gather(1, flat_actions[minibatch_indices].unsqueeze(1)).squeeze(1)
-                loss = torch.nn.functional.binary_cross_entropy_with_logits(taken_logits, minibatch_returns)
-                self.optimizer.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.max_grad_norm)
-                self.optimizer.step()
-                update_count += 1
-                loss_sum += loss.detach()
-                residual_square_sum += (minibatch_returns - torch.sigmoid(taken_logits.detach())).square().sum()
+        device = next(self.critic.parameters()).device
+        updates_per_epoch = math.ceil(valid_count / self.minibatch_size)
+        total_updates = updates_per_epoch * self.update_epochs
+        loss_sum = 0.0
+        positive_rows_sum = 0
+        target_sum = 0.0
+        target_square_sum = 0.0
+        residual_square_sum = 0.0
+        sample_count = 0
+        for _ in range(total_updates):
+            batch_observations, batch_actions, batch_returns, positive_rows = self.fifo.sample(
+                self.minibatch_size, self.positive_fraction, device
+            )
+            predictions = safety_action_values(self.critic(batch_observations.float()), batch_actions)
+            loss = torch.nn.functional.huber_loss(predictions, batch_returns)
+            self.optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.max_grad_norm)
+            self.optimizer.step()
+            loss_sum += loss.detach().item()
+            positive_rows_sum += positive_rows
+            target_sum += batch_returns.sum().item()
+            target_square_sum += batch_returns.square().sum().item()
+            residual_square_sum += (batch_returns - predictions.detach()).square().sum().item()
+            sample_count += batch_returns.numel()
 
-        valid_returns = flat_returns[valid_indices]
-        return_variance = valid_returns.var(unbiased=False).item()
-        mean_square_residual = residual_square_sum.item() / (valid_count * self.update_epochs)
-        positive_count = int(flat_labels[valid_indices].sum().item())
-        stats.update(
-            {
-                "safety_critic_updates": update_count,
-                "safety_critic_loss": loss_sum.item() / update_count,
-                "safety_critic_explained_variance": (
-                    float("nan") if return_variance <= 0.0 else 1.0 - mean_square_residual / return_variance
-                ),
-                "safety_critic_mean_return": valid_returns.mean().item(),
-                "safety_critic_positive_rows": positive_count,
-                "safety_critic_positive_fraction": positive_count / valid_count,
-            }
-        )
-        return stats
+        target_variance = target_square_sum / sample_count - (target_sum / sample_count) ** 2
+        explained_variance = float("nan") if target_variance <= 0.0 else 1.0 - residual_square_sum / sample_count / target_variance
+
+        return {
+            "safety_critic_loss": loss_sum / total_updates,
+            "safety_critic_updates": total_updates,
+            "safety_critic_fifo_rows": self.fifo.row_count,
+            "safety_critic_positive_rows": positive_rows_sum / total_updates,
+            "safety_critic_positive_fraction": self.fifo.positive_row_count / self.fifo.row_count,
+            "safety_critic_explained_variance": explained_variance,
+        }
 
 
 def abbreviate(num):
@@ -1572,13 +1579,15 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
     vecenv = vecenv or load_env(args, seed=env_seed, pin_workers=cpus_bound)
     policy = policy or load_policy(args, vecenv)
     safety_critic = None
-    safety_seed = int(np.random.SeedSequence([torch_seed, SAFETY_SEED_STREAM]).generate_state(1)[0])
     if args["safety"]["enabled"]:
-        # its own seed keeps the policy's sampling stream identical with and without the safety critic
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(safety_seed)
-            safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_critic_model_kwargs(args["policy"]))
-        safety_critic = safety_critic.to(torch_device(args["train"]["device"]))
+        if args["policy"]["action_type"] != "discrete":
+            raise opengigaflow.APIUsageError("The standalone safety Q-critic currently requires policy.action_type=discrete")
+        safety_policy_config = dict(args["policy"])
+        for key in ("actor_hidden_size", "actor_num_layers", "actor_head_layer_norm", "action_type"):
+            safety_policy_config.pop(key)
+        safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_policy_config).to(
+            torch_device(args["train"]["device"])
+        )
 
     if "LOCAL_RANK" in os.environ:
         args["train"]["device"] = "cuda"
@@ -1611,7 +1620,7 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
     train_config = dict(**args["train"], env=env_name, run_name=args["run_name"], safety=args["safety"])
     if torch.distributed.is_initialized():
         train_config["total_timesteps"] //= torch.distributed.get_world_size()
-    trainer = PPOTrainer(train_config, vecenv, policy, logger, safety_critic=safety_critic, safety_seed=safety_seed)
+    trainer = PPOTrainer(train_config, vecenv, policy, logger, safety_critic=safety_critic)
 
     # relaunching a run name resumes its own trainer_state.pt unless resume_state_path or load_model_path is set
     resume_state_path = args["train"]["resume_state_path"]
@@ -1874,44 +1883,57 @@ def _require_finite_eval_batch(batch_array, what, num_workers, worker_env_kwargs
 
 
 class SafetyCriticTrace:
-    """Per-transition safety critic, task critic and simulator safety signals for one benchmark."""
+    """Per-transition critic predictions and realized safety costs for one benchmark."""
 
-    COLUMN_DTYPES = {
-        "safety_value": np.float32,
-        "task_value": np.float32,
-        "ttc_seconds": np.float32,
-        "clearance_meters": np.float32,
-        "safety_cost": np.float32,
-        "collision": np.float32,
-        "offroad": np.float32,
-        "close_conflict": np.float32,
-        "active_hazard": np.float32,
-        "terminal": np.bool_,
-        "truncation": np.bool_,
-        "agent_id": np.int32,
-        "decision_mask": np.bool_,
-    }
-
-    def __init__(self, dt_seconds, gamma_c):
-        self.dt_seconds = dt_seconds
-        self.gamma_c = gamma_c
-        self.columns = {name: [] for name in self.COLUMN_DTYPES}
+    def __init__(self):
+        self.predictions = []
+        self.costs = []
+        self.agent_ids = []
         self.step_indices = []
+        self.terminals = []
+        self.truncations = []
+        self.ttc_seconds = []
+        self.clearance_meters = []
+        self.close_conflicts = []
+        self.active_hazards = []
 
-    def append(self, step_index, **columns):
-        if columns.keys() != self.COLUMN_DTYPES.keys():
-            raise ValueError(f"trace columns must be exactly {sorted(self.COLUMN_DTYPES)}")
-        for name, values in columns.items():
-            self.columns[name].append(np.asarray(values).astype(self.COLUMN_DTYPES[name], copy=True))
-        self.step_indices.append(np.full(len(columns["agent_id"]), step_index, dtype=np.int32))
+    def append(
+        self,
+        predictions,
+        costs,
+        agent_ids,
+        step_index,
+        terminals,
+        truncations,
+        ttc_seconds,
+        clearance_meters,
+        close_conflicts,
+        active_hazards,
+    ):
+        self.predictions.append(predictions.astype(np.float32, copy=True))
+        self.costs.append(costs.astype(np.float32, copy=True))
+        self.agent_ids.append(agent_ids.astype(np.int32, copy=True))
+        self.step_indices.append(np.full(len(agent_ids), step_index, dtype=np.int32))
+        self.terminals.append(terminals.astype(np.bool_, copy=True))
+        self.truncations.append(truncations.astype(np.bool_, copy=True))
+        self.ttc_seconds.append(ttc_seconds.astype(np.float32, copy=True))
+        self.clearance_meters.append(clearance_meters.astype(np.float32, copy=True))
+        self.close_conflicts.append(close_conflicts.astype(np.float32, copy=True))
+        self.active_hazards.append(active_hazards.astype(np.float32, copy=True))
 
     def save(self, path):
         np.savez_compressed(
             path,
-            **{name: np.concatenate(chunks) for name, chunks in self.columns.items()},
+            prediction=np.concatenate(self.predictions),
+            safety_cost=np.concatenate(self.costs),
+            agent_id=np.concatenate(self.agent_ids),
             step_index=np.concatenate(self.step_indices),
-            dt_seconds=np.float64(self.dt_seconds),
-            gamma_c=np.float64(self.gamma_c),
+            terminal=np.concatenate(self.terminals),
+            truncation=np.concatenate(self.truncations),
+            ttc_seconds=np.concatenate(self.ttc_seconds),
+            clearance_meters=np.concatenate(self.clearance_meters),
+            close_conflict=np.concatenate(self.close_conflicts),
+            active_hazard=np.concatenate(self.active_hazards),
         )
 
 
@@ -1970,12 +1992,7 @@ def _run_eval_rollout(
         safety_critic = evaluation_policy_cache["safety_critic"]
         if safety_critic is not None:
             safety_critic.eval()
-        safety_critic_trace = None
-        if safety_critic is not None and safety_critic_trace_path:
-            dt_seconds = vecenv.driver_env.dt
-            safety_critic_trace = SafetyCriticTrace(
-                dt_seconds, safety_discount(dt_seconds, args["safety"]["horizon_seconds"])
-            )
+        safety_critic_trace = SafetyCriticTrace() if safety_critic is not None and safety_critic_trace_path else None
         if "policy_forward_eval" not in evaluation_policy_cache:
             policy_forward_eval = policy.forward_eval
             eval_sample_logits = opengigaflow.pytorch.sample_logits
@@ -2006,8 +2023,7 @@ def _run_eval_rollout(
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
         torch.backends.cudnn.allow_tf32 = allow_tf32
         eval_amp_context = torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_bfloat16)
-        vecenv.async_reset(rollout_seed)
-        obs, _, _, _, _, _, decision_masks, _ = vecenv.recv()
+        obs, _ = vecenv.reset(rollout_seed)
         _require_finite_eval_batch(obs, "observations after eval reset", num_workers, worker_env_kwargs)
         padding_agent_count = inference_agents_per_batch - agents_per_batch
         policy_obs_tensor = None
@@ -2036,7 +2052,6 @@ def _run_eval_rollout(
         for step_index in range(total_steps):
             ttc_seconds = vecenv.safety_ttc_seconds.copy()
             clearance_meters = vecenv.safety_clearance_meters.copy()
-            decision_masks = decision_masks.copy()
             with torch.no_grad(), eval_amp_context:
                 environment_obs_tensor = torch.as_tensor(obs, device=device)
                 if padding_agent_count:
@@ -2044,14 +2059,14 @@ def _run_eval_rollout(
                 else:
                     policy_obs_tensor = environment_obs_tensor
                 logits, value = policy_forward_eval(policy_obs_tensor)
-                safety_value = None
-                if safety_critic is not None:
-                    safety_value = drive_torch.expected_safety_cost(safety_critic(policy_obs_tensor), logits)
                 action, logprob, entropy, cont_action = eval_sample_logits(
                     logits,
                     action_selection=action_selection,
                     env_continuous=True,
                     policy=uncompiled_policy,
+                )
+                safety_prediction = (
+                    safety_action_values(safety_critic(policy_obs_tensor), action) if safety_critic is not None else None
                 )
                 if discrete_policy:
                     # replay logs record the discrete class; the env steps on its continuous counterpart
@@ -2077,25 +2092,20 @@ def _run_eval_rollout(
                 )
 
             vecenv.send(action)
-            obs, _, terminals, truncations, infos, agent_ids, next_decision_masks, safety_costs = vecenv.recv()
+            obs, _, terminals, truncations, infos, agent_ids, _, safety_costs = vecenv.recv()
             if safety_critic_trace is not None:
                 safety_critic_trace.append(
+                    safety_prediction[:agents_per_batch].float().cpu().numpy(),
+                    safety_costs,
+                    agent_ids,
                     step_index,
-                    safety_value=safety_value[:agents_per_batch].cpu().numpy(),
-                    task_value=value[:agents_per_batch].flatten().float().cpu().numpy(),
-                    ttc_seconds=ttc_seconds,
-                    clearance_meters=clearance_meters,
-                    safety_cost=safety_costs,
-                    collision=vecenv.safety_collisions,
-                    offroad=vecenv.safety_offroads,
-                    close_conflict=vecenv.safety_close_conflicts,
-                    active_hazard=vecenv.safety_active_hazards,
-                    terminal=terminals,
-                    truncation=truncations,
-                    agent_id=agent_ids,
-                    decision_mask=decision_masks,
+                    terminals,
+                    truncations,
+                    ttc_seconds,
+                    clearance_meters,
+                    vecenv.safety_close_conflicts,
+                    vecenv.safety_active_hazards,
                 )
-            decision_masks = next_decision_masks
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]
                 for item in worker_items:
@@ -2300,26 +2310,37 @@ def load_policy(args, vecenv):
 
 
 def load_safety_critic(args, vecenv):
-    """Load the safety critic saved next to load_model_path by a safety-enabled training run."""
+    """Load the standalone safety critic recorded with a safety-enabled policy checkpoint."""
     if not args["safety"]["enabled"] or args["load_model_path"] is None:
         return None
 
-    sidecar_path = safety_critic_sidecar_path(args["load_model_path"])
-    if not os.path.isfile(sidecar_path):
-        raise opengigaflow.APIUsageError(f"Safety critic weights not found: {sidecar_path}")
+    model_path = args["load_model_path"]
+    trainer_state_path = os.path.join(drive_benchmark.resolve_run_dir(model_path), "trainer_state.pt")
+    if not os.path.isfile(trainer_state_path):
+        raise opengigaflow.APIUsageError(f"Safety critic state not found: {trainer_state_path}")
 
     device = torch_device(args["train"]["device"])
-    safety_state_dict = torch.load(sidecar_path, map_location="cpu", weights_only=True)
-    safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_critic_model_kwargs(args["policy"])).to(device)
-    safety_critic.load_state_dict(clean_policy_state_dict(safety_state_dict))
-    return safety_critic
+    # The sidecar includes optimizer and FIFO tensors; evaluation needs only the critic weights.
+    trainer_state = torch.load(trainer_state_path, map_location="cpu", weights_only=False)
+    safety_state = trainer_state.get("safety_critic")
+    if not isinstance(safety_state, dict) or "state_dict" not in safety_state:
+        raise opengigaflow.APIUsageError(f"Safety critic state missing from: {trainer_state_path}")
 
-
-def safety_critic_model_kwargs(policy_config):
-    safety_policy_config = dict(policy_config)
+    safety_policy_config = dict(args["policy"])
     for key in ("actor_hidden_size", "actor_num_layers", "actor_head_layer_norm", "action_type"):
         safety_policy_config.pop(key)
-    return safety_policy_config
+    risk_head_weights = [
+        tensor
+        for name, tensor in safety_state["state_dict"].items()
+        if name.startswith("risk_head.") and name.endswith(".weight")
+    ]
+    if risk_head_weights and risk_head_weights[-1].shape[0] == 1:
+        # Scalar checkpoints predate the action-conditioned critic. Retain
+        # evaluation compatibility without allowing them to resume Q training.
+        safety_policy_config["action_count"] = 1
+    safety_critic = drive_torch.SafetyCritic(vecenv.driver_env, **safety_policy_config).to(device)
+    safety_critic.load_state_dict(clean_policy_state_dict(safety_state["state_dict"]))
+    return safety_critic
 
 
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "config")

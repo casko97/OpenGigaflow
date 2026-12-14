@@ -17,6 +17,14 @@ class TinySafetyCritic(torch.nn.Module):
         self.bias = torch.nn.Parameter(torch.zeros(()))
 
 
+class LegacySafetyCritic(torch.nn.Module):
+    def __init__(self, environment, action_count, **kwargs):
+        super().__init__()
+        self.environment = environment
+        self.action_count = action_count
+        self.risk_head = torch.nn.Linear(3, action_count)
+
+
 def _safety_load_args(model_path, enabled=True):
     return {
         "safety": {"enabled": enabled},
@@ -56,6 +64,21 @@ def test_load_safety_critic_restores_the_sidecar_of_the_evaluated_checkpoint(tmp
     assert critic.kwargs == {"backbone_hidden_size": 16}
     assert critic.bias.item() == 2.5
     assert load_locations == ["cpu"]
+
+
+def test_load_safety_critic_keeps_scalar_sidecars_evaluable(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    model_path = run_dir / "final_model.pt"
+    model_path.write_bytes(b"")
+    (run_dir / "config.yaml").write_text("safety: {}\n")
+    legacy = LegacySafetyCritic("driver-env", action_count=1)
+    torch.save({"safety_critic": {"state_dict": legacy.state_dict()}}, run_dir / "trainer_state.pt")
+    monkeypatch.setattr(rl.drive_torch, "SafetyCritic", LegacySafetyCritic)
+
+    critic = rl.load_safety_critic(_safety_load_args(model_path), SimpleNamespace(driver_env="driver-env"))
+
+    assert critic.action_count == 1
 
 
 def test_load_safety_critic_is_absent_for_policy_only_checkpoint(tmp_path):

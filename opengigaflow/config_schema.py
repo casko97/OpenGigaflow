@@ -376,9 +376,9 @@ class TrainingConfig:
 @dataclass
 class SafetyConfig:
     enabled: bool = False
-    horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 3.0)
-    gae_lambda: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.95)
-    learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.0003)
+    discount: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.999)
+    rollout_capacity: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 8)
+    positive_fraction: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
 
 
 @dataclass

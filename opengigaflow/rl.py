@@ -431,7 +431,7 @@ class PPOTrainer:
                     r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
                     if safety_value is not None:
                         safety_target_costs = safety_target_costs + (
-                            trunc_mask.to(safety_target_costs.dtype) * config["gamma"] * safety_value
+                            trunc_mask.to(safety_target_costs.dtype) * config["safety"]["discount"] * safety_value
                         )
                 self.rewards[batch_rows, l] = r
                 self.safety_active_hazards[batch_rows, l] = safety_active_hazards
@@ -494,7 +494,11 @@ class PPOTrainer:
         losses = defaultdict(float)
         if self.safety_updater is not None:
             safety_returns = compute_safety_returns(
-                self.safety_values, self.safety_target_costs, self.terminals, self.masks, config["gamma"]
+                self.safety_values,
+                self.safety_target_costs,
+                self.terminals,
+                self.masks,
+                config["safety"]["discount"],
             )
             losses.update(
                 self.safety_updater.update(self.observations, safety_returns, self.safety_active_hazards, self.masks)

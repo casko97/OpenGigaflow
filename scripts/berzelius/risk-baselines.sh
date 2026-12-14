@@ -16,6 +16,7 @@
 #   SEEDS ("1")          e.g. "1 2 3"
 #   NODE_TYPE (fat)      fat (80 GB, 2 GPU-h per hour) | thin (40 GB, 1 GPU-h per hour, 65,536-sample microbatches)
 #   EPOCH_AGENT_STEPS (16777216)  vec.num_envs x env.num_agents x train.bptt_horizon of the default config
+#   WANDB (0)            1: log to wandb too; export WANDB_API_KEY first (read -rs keeps it out of the history)
 #   ACCOUNT (berzelius-2026-211)
 # A job that runs out of wall time resumes from its trainer_state.pt when the same command is submitted again.
 set -euo pipefail
@@ -30,6 +31,7 @@ NODE_TYPE=${NODE_TYPE:-fat}
 EPOCH_AGENT_STEPS=${EPOCH_AGENT_STEPS:-16777216}
 ACCOUNT=${ACCOUNT:-berzelius-2026-211}
 CONFIRM=${CONFIRM:-0}
+WANDB=${WANDB:-0}
 GPUS=1
 MAX_JOB_HOURS=72
 
@@ -49,6 +51,9 @@ if [ -n "$SPS_PER_GPU" ]; then
 fi
 [ "$HOURS" -ge 1 ] 2>/dev/null && [ "$HOURS" -le "$MAX_JOB_HOURS" ] || {
     echo "HOURS must be 1-$MAX_JOB_HOURS (got '$HOURS'); a longer run resumes when submitted again" >&2; exit 2; }
+if [ "$WANDB" = 1 ] && [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs api.wandb.ai ~/.netrc; then
+    echo "WANDB=1 needs WANDB_API_KEY in the environment or a stored 'wandb login'" >&2; exit 2
+fi
 mkdir -p experiments/logs
 
 job_count=0
@@ -61,10 +66,11 @@ for arm_spec in $ARMS; do
         job_count=$((job_count + 1))
         echo "ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS ($epoch_count epochs): 1 $NODE_TYPE GPU x $HOURS h"
         [ "$CONFIRM" = 1 ] || continue
-        ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS MAX_MINIBATCH=$max_minibatch \
+        ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS MAX_MINIBATCH=$max_minibatch WANDB=$WANDB \
             sbatch -A "$ACCOUNT" --gpus "$GPUS" --constraint "$NODE_TYPE" --mem "$memory" --time "$HOURS:00:00" \
             scripts/berzelius/risk-train.sh
     done
 done
 echo "$job_count jobs x 1 $NODE_TYPE GPU x $HOURS h = up to $((job_count * HOURS * gpu_hour_cost)) GPU-h"
+echo "wandb: $([ "$WANDB" = 1 ] && echo on || echo off)"
 [ "$CONFIRM" = 1 ] || echo "dry run: nothing submitted (CONFIRM=1 submits; check projinfo for the hours left first)"

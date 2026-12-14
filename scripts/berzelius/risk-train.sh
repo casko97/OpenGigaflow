@@ -27,7 +27,8 @@
 #   MAX_MINIBATCH (65536)  accumulation microbatch for 40 GB GPUs; 131072 on fat nodes
 #   CHECKPOINT_INTERVAL (5)  epochs between trainer_state.pt saves, what a resubmission resumes from
 #   EVAL (1)             0: skip the selfplay_fast eval after training
-#   WANDB (0)            1: log to wandb as well as tensorboard
+#   WANDB (0)            1: log to wandb as well as tensorboard; needs WANDB_API_KEY (sbatch passes the
+#                        submitting shell's environment on) or a stored `wandb login`
 set -eo pipefail
 ARM=${ARM:-}
 CRITIC_TYPE=${CRITIC_TYPE:-state_value}
@@ -59,6 +60,9 @@ if [ "$EXCLUDE_HAZARD_REWARDS" = 1 ]; then
     run_suffix="${run_suffix}_nohazard"
 fi
 RUN_NAME=${RUN_NAME:-risk_${ARM}${run_suffix}_s${SEED}}
+if [ "$WANDB" = 1 ] && [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs api.wandb.ai ~/.netrc; then
+    echo "WANDB=1 needs WANDB_API_KEY in the environment or a stored 'wandb login'" >&2; exit 2
+fi
 
 source scripts/berzelius/job_env.sh || exit 1
 set -u

@@ -17,8 +17,8 @@
 #
 # Resources match experiments/one_gpu_profile_18636213 and the completed
 # one-time-cost pilot: one 80 GB A100, 128 CPUs, 256 GB RAM, and 131,072 rows
-# per GPU microbatch. The previous pilot's critic must not be resumed because
-# it used the old one-time event target.
+# per GPU microbatch. Earlier pilots' critics must not be resumed: they were
+# value critics, not the per-action cost critic Q_c(o, a).
 #
 # Submit from the checkout root:
 #   sbatch scripts/berzelius/safety-active-hazard-pilot.sh
@@ -66,5 +66,4 @@ torchrun --standalone --nnodes=1 --nproc-per-node=1 \
     train.minibatch_size=131072 \
     train.max_minibatch_size=131072 \
     safety.enabled=true \
-    safety.rollout_capacity=8 \
-    safety.positive_fraction=0.5
+    safety.horizon_seconds=3.0

@@ -108,6 +108,8 @@ class Serial:
                 observations=self.observations[ptr:end],
                 rewards=self.rewards[ptr:end],
                 safety_costs=self.safety_costs[ptr:end],
+                safety_collisions=self.safety_collisions[ptr:end],
+                safety_offroads=self.safety_offroads[ptr:end],
                 safety_ttc_seconds=self.safety_ttc_seconds[ptr:end],
                 safety_clearance_meters=self.safety_clearance_meters[ptr:end],
                 safety_close_conflicts=self.safety_close_conflicts[ptr:end],
@@ -248,10 +250,10 @@ def _worker_process(
         observations=env_observations,
         rewards=np.ndarray(shape, dtype=np.float32, buffer=shm["rewards"])[worker_idx],
         safety_costs=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_costs"])[worker_idx],
-            safety_ttc_seconds=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_ttc_seconds"])[worker_idx],
-            safety_clearance_meters=np.ndarray(
-                shape, dtype=np.float32, buffer=shm["safety_clearance_meters"]
-            )[worker_idx],
+        safety_collisions=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_collisions"])[worker_idx],
+        safety_offroads=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_offroads"])[worker_idx],
+        safety_ttc_seconds=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_ttc_seconds"])[worker_idx],
+        safety_clearance_meters=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_clearance_meters"])[worker_idx],
         safety_close_conflicts=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_close_conflicts"])[worker_idx],
         safety_active_hazards=np.ndarray(shape, dtype=np.float32, buffer=shm["safety_active_hazards"])[worker_idx],
         terminals=np.ndarray(shape, dtype=bool, buffer=shm["terminals"])[worker_idx],
@@ -342,6 +344,8 @@ class Multiprocessing:
             actions=process_context.RawArray(atn_ctype, num_agents * int(np.prod(atn_shape))),
             rewards=process_context.RawArray("f", num_agents),
             safety_costs=process_context.RawArray("f", num_agents),
+            safety_collisions=process_context.RawArray("f", num_agents),
+            safety_offroads=process_context.RawArray("f", num_agents),
             safety_ttc_seconds=process_context.RawArray("f", num_agents),
             safety_clearance_meters=process_context.RawArray("f", num_agents),
             safety_close_conflicts=process_context.RawArray("f", num_agents),
@@ -358,10 +362,10 @@ class Multiprocessing:
             observations=np.ndarray((*shape, *obs_shape), dtype=transport_dtype, buffer=self.shm["observations"]),
             rewards=np.ndarray(shape, dtype=np.float32, buffer=self.shm["rewards"]),
             safety_costs=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_costs"]),
+            safety_collisions=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_collisions"]),
+            safety_offroads=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_offroads"]),
             safety_ttc_seconds=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_ttc_seconds"]),
-            safety_clearance_meters=np.ndarray(
-                shape, dtype=np.float32, buffer=self.shm["safety_clearance_meters"]
-            ),
+            safety_clearance_meters=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_clearance_meters"]),
             safety_close_conflicts=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_close_conflicts"]),
             safety_active_hazards=np.ndarray(shape, dtype=np.float32, buffer=self.shm["safety_active_hazards"]),
             terminals=np.ndarray(shape, dtype=bool, buffer=self.shm["terminals"]),
@@ -454,6 +458,8 @@ class Multiprocessing:
         observations = buf["observations"][self.batch_slice].reshape(self.obs_batch_shape)
         rewards = buf["rewards"][self.batch_slice].ravel()
         safety_costs = buf["safety_costs"][self.batch_slice].ravel()
+        self.safety_collisions = buf["safety_collisions"][self.batch_slice].ravel()
+        self.safety_offroads = buf["safety_offroads"][self.batch_slice].ravel()
         self.safety_ttc_seconds = buf["safety_ttc_seconds"][self.batch_slice].ravel()
         self.safety_clearance_meters = buf["safety_clearance_meters"][self.batch_slice].ravel()
         self.safety_close_conflicts = buf["safety_close_conflicts"][self.batch_slice].ravel()

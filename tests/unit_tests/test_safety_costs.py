@@ -54,6 +54,8 @@ def test_collision_writes_binary_safety_cost_without_changing_reward_contract():
         _, rewards, _, _, _ = env.step(np.zeros((2, 2), dtype=np.float32))
 
         np.testing.assert_array_equal(env.safety_costs, np.ones(2, dtype=np.float32))
+        np.testing.assert_array_equal(env.safety_collisions, np.ones(2, dtype=np.float32))
+        np.testing.assert_array_equal(env.safety_offroads, np.zeros(2, dtype=np.float32))
         np.testing.assert_array_equal(env.safety_active_hazards, np.ones(2, dtype=np.float32))
         assert np.all(rewards < 0.0)
     finally:
@@ -77,6 +79,7 @@ def test_offroad_writes_binary_safety_cost():
         env.step(np.zeros((2, 2), dtype=np.float32))
 
         assert env.safety_costs[0] == 1.0
+        assert env.safety_offroads[0] == 1.0
         assert env.safety_active_hazards[0] == 1.0
         assert env.safety_costs[1] in (0.0, 1.0)
     finally:
@@ -102,5 +105,6 @@ def test_reset_clears_active_hazards_from_the_prior_episode():
 
         env.reset(seed=13)
         np.testing.assert_array_equal(env.safety_active_hazards, np.zeros(2, dtype=np.float32))
+        np.testing.assert_array_equal(env.safety_offroads, np.zeros(2, dtype=np.float32))
     finally:
         env.close()

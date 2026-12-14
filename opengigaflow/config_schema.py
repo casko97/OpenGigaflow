@@ -376,8 +376,9 @@ class TrainingConfig:
 @dataclass
 class SafetyConfig:
     enabled: bool = False
-    rollout_capacity: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 8)
-    positive_fraction: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
+    horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 3.0)
+    gae_lambda: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.95)
+    learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.0003)
 
 
 @dataclass
@@ -540,6 +541,8 @@ def _validate_cross_field_constraints(config, context):
 
     if env["num_goals"] > binding.MAX_GOALS:
         _raise_config_error(context, "env.num_goals", f"must not exceed {binding.MAX_GOALS}")
+    if config["safety"]["enabled"] and config["policy"]["action_type"] != "discrete":
+        _raise_config_error(context, "safety.enabled", "requires policy.action_type=discrete")
 
     train = config["train"]
     if train["render_num_maps"] is not None and train["render_num_maps"] > config["env"]["num_maps"]:

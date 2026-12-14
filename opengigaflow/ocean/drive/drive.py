@@ -495,6 +495,8 @@ class Drive(opengigaflow.VecEnv):
                 self.actions[agent_start:agent_end],
                 self.rewards[agent_start:agent_end],
                 self.safety_costs[agent_start:agent_end],
+                self.safety_collisions[agent_start:agent_end],
+                self.safety_offroads[agent_start:agent_end],
                 self.safety_ttc_seconds[agent_start:agent_end],
                 self.safety_clearance_meters[agent_start:agent_end],
                 self.safety_close_conflicts[agent_start:agent_end],
@@ -507,6 +509,8 @@ class Drive(opengigaflow.VecEnv):
             )
             env_ids.append(env_id)
         self.c_envs = binding.vectorize(*env_ids)
+        # eval batches can leave slots past the last env's agents, which no env ever steps
+        self.masks[agent_offsets[-1] :] = 0
 
     def preload_shared_resources(self):
         if not self.preload_map_cache or self._preloaded_map_cache_kwargs is not None:
@@ -676,9 +680,12 @@ class Drive(opengigaflow.VecEnv):
         if self._eval_exhausted:
             self.rewards[:] = 0
             self.safety_costs[:] = 0
+            self.safety_collisions[:] = 0
+            self.safety_offroads[:] = 0
             self.safety_active_hazards[:] = 0
             self.terminals[:] = 0
             self.truncations[:] = 0
+            self.masks[:] = 0
             return (self.observations, self.rewards, self.terminals, self.truncations, [])
         if not self._resample_pending:
             if self.capture_replay:

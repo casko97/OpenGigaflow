@@ -12,7 +12,7 @@ static PyObject *my_get(Drive *env);
 static void my_reseed(Drive *env, uint64_t seed);
 
 // env_init's positional NumPy buffers, in argument order; the seed follows them
-#define ENV_BUFFER_COUNT 11
+#define ENV_BUFFER_COUNT 13
 
 static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     if (PyTuple_Size(args) != ENV_BUFFER_COUNT + 1) {
@@ -29,6 +29,8 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
         {"Actions", 0, 1},
         {"Rewards", 1, 0},
         {"Safety costs", 1, 0},
+        {"Safety collisions", 1, 0},
+        {"Safety offroads", 1, 0},
         {"Safety TTC seconds", 1, 0},
         {"Safety clearance meters", 1, 0},
         {"Safety close conflicts", 1, 0},
@@ -95,13 +97,15 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     env->actions = buffer_data[1];
     env->rewards = buffer_data[2];
     env->safety_costs = buffer_data[3];
-    env->safety_ttc_seconds = buffer_data[4];
-    env->safety_clearance_meters = buffer_data[5];
-    env->safety_close_conflicts = buffer_data[6];
-    env->safety_active_hazards = buffer_data[7];
-    env->terminals = buffer_data[8];
-    env->truncations = buffer_data[9];
-    env->masks = buffer_data[10];
+    env->safety_collisions = buffer_data[4];
+    env->safety_offroads = buffer_data[5];
+    env->safety_ttc_seconds = buffer_data[6];
+    env->safety_clearance_meters = buffer_data[7];
+    env->safety_close_conflicts = buffer_data[8];
+    env->safety_active_hazards = buffer_data[9];
+    env->terminals = buffer_data[10];
+    env->truncations = buffer_data[11];
+    env->masks = buffer_data[12];
 
     int init_status = my_init(env, kwargs);
     Py_DECREF(kwargs);
@@ -1158,6 +1162,15 @@ PyMODINIT_FUNC PyInit_binding(void) {
     PyModule_AddObject(m, "STEERING_LIMIT", PyFloat_FromDouble(STEERING_LIMIT));
     PyModule_AddObject(m, "MAX_BACKWARD_SPEED", PyFloat_FromDouble(MAX_BACKWARD_SPEED));
     PyModule_AddObject(m, "AGENT_STOPPED_SPEED_THRESHOLD", PyFloat_FromDouble(AGENT_STOPPED_SPEED_THRESHOLD));
+    PyModule_AddObject(m, "SAFETY_CLOSE_CONFLICT_TTC_SECONDS", PyFloat_FromDouble(SAFETY_CLOSE_CONFLICT_TTC_SECONDS));
+    PyModule_AddObject(
+        m,
+        "SAFETY_CLOSE_CONFLICT_CLEARANCE_METERS",
+        PyFloat_FromDouble(SAFETY_CLOSE_CONFLICT_CLEARANCE_METERS));
+    PyModule_AddObject(
+        m,
+        "SAFETY_CLOSE_CONFLICT_REARM_TTC_SECONDS",
+        PyFloat_FromDouble(SAFETY_CLOSE_CONFLICT_REARM_TTC_SECONDS));
     PyModule_AddObject(m, "CONDITIONING_ACC_MIN", PyFloat_FromDouble(REWARD_BOUNDS[REWARD_COEF_ACC].min_val));
     PyModule_AddObject(m, "CONDITIONING_ACC_MAX", PyFloat_FromDouble(REWARD_BOUNDS[REWARD_COEF_ACC].max_val));
     PyModule_AddIntConstant(m, "CONTROL_MODE_VEHICLES", CONTROL_MODE_VEHICLES);

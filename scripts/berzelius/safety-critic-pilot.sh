@@ -11,7 +11,7 @@
 #SBATCH --error=ogf_safety_pilot_%j.err
 #
 # Fine-tune the released policy with ordinary PPO while an independent safety
-# critic trains online on the unfiltered rollout stream. Resource sizing matches
+# critic trains on each on-policy rollout. Resource sizing matches
 # experiments/one_gpu_profile_18636213: one 80 GB A100, 128 CPUs, 256 GB RAM,
 # and 131,072 rows per GPU microbatch. The critic does not change the actor,
 # task critic, actions, or PPO loss in this pilot.
@@ -62,5 +62,4 @@ torchrun --standalone --nnodes=1 --nproc-per-node=1 \
     train.minibatch_size=131072 \
     train.max_minibatch_size=131072 \
     safety.enabled=true \
-    safety.rollout_capacity=8 \
-    safety.positive_fraction=0.5
+    safety.horizon_seconds=3.0

@@ -16,6 +16,8 @@ def set_buffers(env, buf=None):
         env.observations = np.zeros((env.num_agents, *obs_space.shape), dtype=obs_space.dtype)
         env.rewards = np.zeros(env.num_agents, dtype=np.float32)
         env.safety_costs = np.zeros(env.num_agents, dtype=np.float32)
+        env.safety_collisions = np.zeros(env.num_agents, dtype=np.float32)
+        env.safety_offroads = np.zeros(env.num_agents, dtype=np.float32)
         env.safety_ttc_seconds = np.full(env.num_agents, np.inf, dtype=np.float32)
         env.safety_clearance_meters = np.full(env.num_agents, np.inf, dtype=np.float32)
         env.safety_close_conflicts = np.zeros(env.num_agents, dtype=np.float32)
@@ -28,6 +30,8 @@ def set_buffers(env, buf=None):
         env.observations = buf["observations"]
         env.rewards = buf["rewards"]
         env.safety_costs = buf["safety_costs"]
+        env.safety_collisions = buf["safety_collisions"]
+        env.safety_offroads = buf["safety_offroads"]
         env.safety_ttc_seconds = buf["safety_ttc_seconds"]
         env.safety_clearance_meters = buf["safety_clearance_meters"]
         env.safety_close_conflicts = buf["safety_close_conflicts"]

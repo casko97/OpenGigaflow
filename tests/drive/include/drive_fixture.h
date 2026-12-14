@@ -20,6 +20,12 @@ static inline void allocate(Drive *env) {
     env->actions = (float *) calloc(env->active_agent_count * 2, sizeof(float));
     env->rewards = (float *) calloc(env->active_agent_count, sizeof(float));
     env->safety_costs = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_collisions = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_offroads = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_ttc_seconds = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_clearance_meters = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_close_conflicts = (float *) calloc(env->active_agent_count, sizeof(float));
+    env->safety_active_hazards = (float *) calloc(env->active_agent_count, sizeof(float));
     env->terminals = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
     env->truncations = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
     env->masks = (unsigned char *) calloc(env->active_agent_count, sizeof(unsigned char));
@@ -30,6 +36,12 @@ static inline void free_allocated(Drive *env) {
     free(env->actions);
     free(env->rewards);
     free(env->safety_costs);
+    free(env->safety_collisions);
+    free(env->safety_offroads);
+    free(env->safety_ttc_seconds);
+    free(env->safety_clearance_meters);
+    free(env->safety_close_conflicts);
+    free(env->safety_active_hazards);
     free(env->terminals);
     free(env->truncations);
     free(env->masks);

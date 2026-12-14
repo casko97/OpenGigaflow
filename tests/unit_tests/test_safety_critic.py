@@ -62,5 +62,30 @@ def test_safety_critic_is_independent_from_drive_policy():
     assert policy_parameter_ids.isdisjoint({id(parameter) for parameter in safety_critic.parameters()})
 
     observation_width = env.ego_features + binding.OBS_VALID_COUNT_FEATURES
-    safety_value = safety_critic(torch.zeros(3, observation_width))
-    assert safety_value.shape == (3, 1)
+    cost_logits = safety_critic(torch.zeros(3, observation_width))
+    assert cost_logits.shape == (3, ocean_torch.DISCRETE_ACTION_CLASS_COUNT)
+    policy_logits, _ = policy(torch.zeros(3, observation_width))
+    assert policy_logits.shape == cost_logits.shape
+
+
+def test_safety_critic_starts_near_its_initial_cost_probability():
+    safety_critic = ocean_torch.SafetyCritic(_env(), **_model_kwargs())
+    observation_width = _env().ego_features + binding.OBS_VALID_COUNT_FEATURES
+
+    cost_probabilities = torch.sigmoid(safety_critic(torch.zeros(2, observation_width)))
+
+    torch.testing.assert_close(
+        cost_probabilities,
+        torch.full_like(cost_probabilities, ocean_torch.SAFETY_INITIAL_COST_PROBABILITY),
+        atol=0.01,
+        rtol=0.0,
+    )
+
+
+def test_expected_safety_cost_weights_each_action_cost_by_the_policy():
+    cost_logits = torch.logit(torch.tensor([[0.2, 0.8], [0.5, 0.5]]))
+    action_logits = torch.log(torch.tensor([[0.25, 0.75], [1.0, 1e-9]]))
+
+    expected_cost = ocean_torch.expected_safety_cost(cost_logits, action_logits)
+
+    torch.testing.assert_close(expected_cost, torch.tensor([0.65, 0.5]))

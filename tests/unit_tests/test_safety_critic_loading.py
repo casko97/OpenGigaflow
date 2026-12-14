@@ -32,13 +32,13 @@ def _safety_load_args(model_path, enabled=True):
     }
 
 
-def test_load_safety_critic_restores_the_standalone_sidecar(tmp_path, monkeypatch):
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    model_path = run_dir / "final_model.pt"
+def test_load_safety_critic_restores_the_sidecar_of_the_evaluated_checkpoint(tmp_path, monkeypatch):
+    models_dir = tmp_path / "run" / "models"
+    models_dir.mkdir(parents=True)
+    model_path = models_dir / "model_opengigaflow_000004.pt"
     model_path.write_bytes(b"")
-    (run_dir / "config.yaml").write_text("safety: {}\n")
-    torch.save({"safety_critic": {"state_dict": {"bias": torch.tensor(2.5)}}}, run_dir / "trainer_state.pt")
+    torch.save({"bias": torch.tensor(2.5)}, models_dir / "safety_critic_model_opengigaflow_000004.pt")
+    torch.save({"bias": torch.tensor(9.0)}, models_dir / "safety_critic_final_model.pt")
     monkeypatch.setattr(rl.drive_torch, "SafetyCritic", TinySafetyCritic)
     torch_load = torch.load
     load_locations = []
@@ -69,8 +69,21 @@ def test_load_safety_critic_requires_a_sidecar_for_safety_enabled_checkpoint(tmp
     model_path = tmp_path / "final_model.pt"
     model_path.write_bytes(b"")
 
-    with pytest.raises(APIUsageError, match="Safety critic state not found"):
+    with pytest.raises(APIUsageError, match="Safety critic weights not found"):
         rl.load_safety_critic(_safety_load_args(model_path), SimpleNamespace(driver_env="driver-env"))
+
+
+def test_stale_sidecars_are_removed_with_their_checkpoints(tmp_path):
+    current_model_path = tmp_path / "model_opengigaflow_000008.pt"
+    for name in ("safety_critic_model_opengigaflow_000004.pt", "safety_critic_model_opengigaflow_000008.pt"):
+        (tmp_path / name).write_bytes(b"")
+
+    rl.remove_stale_safety_critic_sidecars(str(tmp_path), "model_*.pt", str(current_model_path))
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["safety_critic_model_opengigaflow_000008.pt"]
+    assert rl.safety_critic_sidecar_path(str(current_model_path)) == str(
+        tmp_path / "safety_critic_model_opengigaflow_000008.pt"
+    )
 
 
 def test_checkpoint_safety_configuration_enables_evaluation_loading(tmp_path):
@@ -88,31 +101,46 @@ def test_checkpoint_safety_configuration_enables_evaluation_loading(tmp_path):
     assert loaded_args["safety"]["enabled"] is True
 
 
-def test_safety_critic_trace_writes_predictions_and_outcomes(tmp_path):
-    trace = rl.SafetyCriticTrace()
-    trace.append(
-        predictions=torch.tensor([0.2, 0.8]).numpy(),
-        costs=torch.tensor([0.0, 1.0]).numpy(),
-        agent_ids=torch.tensor([3, 4]).numpy(),
-        step_index=7,
-        terminals=torch.tensor([False, True]).numpy(),
-        truncations=torch.tensor([False, False]).numpy(),
-        ttc_seconds=torch.tensor([3.0, 1.0]).numpy(),
-        clearance_meters=torch.tensor([4.0, 1.0]).numpy(),
-        close_conflicts=torch.tensor([0.0, 1.0]).numpy(),
-        active_hazards=torch.tensor([0.0, 1.0]).numpy(),
-    )
+def _trace_columns():
+    return {
+        "safety_value": np.array([0.2, 0.8]),
+        "task_value": np.array([1.0, -1.0]),
+        "ttc_seconds": np.array([3.0, 1.0]),
+        "clearance_meters": np.array([4.0, 1.0]),
+        "safety_cost": np.array([0.0, 1.0]),
+        "collision": np.array([0.0, 1.0]),
+        "offroad": np.array([0.0, 0.0]),
+        "close_conflict": np.array([0.0, 0.0]),
+        "active_hazard": np.array([0.0, 1.0]),
+        "terminal": np.array([False, True]),
+        "truncation": np.array([False, False]),
+        "agent_id": np.array([3, 4]),
+        "decision_mask": np.array([True, True]),
+    }
+
+
+def test_safety_critic_trace_writes_columns_dt_and_gamma(tmp_path):
+    trace = rl.SafetyCriticTrace(dt_seconds=0.1, gamma_c=0.9)
+    trace.append(7, **_trace_columns())
     trace_path = tmp_path / "safety_critic_trace.npz"
 
     trace.save(trace_path)
 
     with np.load(trace_path) as trace_file:
-        np.testing.assert_allclose(trace_file["prediction"], [0.2, 0.8])
-        assert trace_file["safety_cost"].tolist() == [0.0, 1.0]
+        np.testing.assert_allclose(trace_file["safety_value"], [0.2, 0.8])
+        assert trace_file["task_value"].tolist() == [1.0, -1.0]
+        assert trace_file["collision"].tolist() == [0.0, 1.0]
         assert trace_file["agent_id"].tolist() == [3, 4]
         assert trace_file["step_index"].tolist() == [7, 7]
         assert trace_file["terminal"].tolist() == [False, True]
-        assert trace_file["ttc_seconds"].tolist() == [3.0, 1.0]
-        assert trace_file["clearance_meters"].tolist() == [4.0, 1.0]
-        assert trace_file["close_conflict"].tolist() == [0.0, 1.0]
-        assert trace_file["active_hazard"].tolist() == [0.0, 1.0]
+        assert float(trace_file["dt_seconds"]) == 0.1
+        assert float(trace_file["gamma_c"]) == 0.9
+
+
+def test_safety_critic_trace_rejects_missing_columns():
+    trace = rl.SafetyCriticTrace(dt_seconds=0.1, gamma_c=0.9)
+    columns = _trace_columns()
+    columns.pop("offroad")
+
+    with pytest.raises(ValueError, match="trace columns"):
+        trace.append(0, **columns)

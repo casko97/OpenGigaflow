@@ -259,10 +259,12 @@ policy:
   fused_slot_encoder: true
   action_type: discrete
 safety:
-  # Trains a standalone observation-to-discounted-active-hazard critic; it never changes the PPO actor or task critic.
+  # Trains a standalone cost critic Q_c(o, a) on active hazards; it never changes the PPO actor or task critic.
   enabled: false
-  rollout_capacity: 8
-  positive_fraction: 0.5
+  # Cost discount gamma_c = exp(-env.dt / horizon_seconds)
+  horizon_seconds: 3.0
+  gae_lambda: 0.95
+  learning_rate: 0.0003
 train:
   seed: 42
   # Filename of the final model copy written into train.data_dir when training ends.

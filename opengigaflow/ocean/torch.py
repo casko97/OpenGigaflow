@@ -1,4 +1,5 @@
 import contextlib
+import math
 
 from torch import nn
 import torch
@@ -9,6 +10,10 @@ from opengigaflow.ocean.drive import binding
 from opengigaflow.ocean.fused_slot_encoder import fused_encode_and_pool, fused_encoder_active, validate_fused_encoder
 
 ACTIVATIONS = {"relu": nn.ReLU, "tanh": nn.Tanh, "gelu": nn.GELU}
+# discrete class k = long_idx * len(JERK_LAT) + lat_idx, the env's decode order
+DISCRETE_ACTION_CLASS_COUNT = len(binding.JERK_LONG) * len(binding.JERK_LAT)
+SAFETY_HEAD_OUTPUT_STD = 0.01
+SAFETY_INITIAL_COST_PROBABILITY = 0.01
 SLOT_COUNT_ATTRIBUTE_BY_ENCODER = {
     "lane_encoder": "obs_slots_lane_kept",
     "boundary_encoder": "obs_slots_boundary_kept",
@@ -240,12 +245,7 @@ class DriveBackbone(nn.Module):
 
 
 class SafetyCritic(nn.Module):
-    """Standalone observation-to-safety-cost value model.
-
-    This model intentionally owns its encoder, backbone, and head. It can be
-    trained and evaluated on fixed-policy rollouts without sharing parameters
-    or gradients with the driving actor or task critic.
-    """
+    """Standalone cost critic Q_c(o, a) over the discrete action classes, sharing nothing with the policy."""
 
     def __init__(
         self,
@@ -269,7 +269,7 @@ class SafetyCritic(nn.Module):
         fused_slot_encoder: bool = False,
     ):
         super().__init__()
-        self.risk_backbone = DriveBackbone(
+        self.safety_backbone = DriveBackbone(
             env=env,
             ego_input_size=ego_input_size,
             partner_input_size=partner_input_size,
@@ -285,22 +285,30 @@ class SafetyCritic(nn.Module):
             backbone_layer_norm=backbone_layer_norm,
             fused_slot_encoder=fused_slot_encoder,
         )
-        self.risk_head = build_mlp_head(
-            self.risk_backbone.out_dim,
+        self.safety_head = build_mlp_head(
+            self.safety_backbone.out_dim,
             critic_hidden_size,
             critic_num_layers,
             critic_head_layer_norm,
-            1,
-            1,
+            DISCRETE_ACTION_CLASS_COUNT,
+            SAFETY_HEAD_OUTPUT_STD,
         )
+        initial_cost_logit = math.log(SAFETY_INITIAL_COST_PROBABILITY / (1.0 - SAFETY_INITIAL_COST_PROBABILITY))
+        nn.init.constant_(self.safety_head[-1].bias, initial_cost_logit)
         self.fp32_heads = fp32_heads
 
     def forward(self, observations):
-        risk_hidden = self.risk_backbone(observations)
+        safety_hidden = self.safety_backbone(observations)
         if self.fp32_heads:
-            with torch.autocast(device_type=risk_hidden.device.type, enabled=False):
-                return self.risk_head(risk_hidden.float())
-        return self.risk_head(risk_hidden)
+            with torch.autocast(device_type=safety_hidden.device.type, enabled=False):
+                return self.safety_head(safety_hidden.float())
+        return self.safety_head(safety_hidden)
+
+
+def expected_safety_cost(cost_logits, action_logits):
+    """V_c(o) = sum_a pi(a | o) Q_c(o, a) for per-class cost logits and policy logits."""
+    action_probabilities = torch.softmax(action_logits.float(), dim=-1)
+    return (action_probabilities * torch.sigmoid(cost_logits.float())).sum(dim=-1)
 
 
 class Drive(nn.Module):

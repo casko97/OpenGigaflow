@@ -497,6 +497,13 @@ static int my_init(Drive *env, PyObject *kwargs) {
     env->collision_behavior = (int) unpack(kwargs, "collision_behavior");
     env->offroad_behavior = (int) unpack(kwargs, "offroad_behavior");
     env->disable_red_light_infractions = (int) unpack(kwargs, "disable_red_light_infractions");
+    env->risk_costs_enabled = (int) unpack(kwargs, "risk_costs_enabled");
+    env->risk_ttc_threshold_seconds = (float) unpack(kwargs, "risk_ttc_threshold_seconds");
+    if (!(env->risk_ttc_threshold_seconds > 0.0f) || !isfinite(env->risk_ttc_threshold_seconds)) {
+        PyErr_SetString(PyExc_ValueError, "risk_ttc_threshold_seconds must be a positive finite float");
+        return -1;
+    }
+    env->exclude_hazard_rewards = (int) unpack(kwargs, "exclude_hazard_rewards");
     env->disable_stop_sign_infractions = (int) unpack(kwargs, "disable_stop_sign_infractions");
     env->traffic_light_green_min_s = (float) unpack(kwargs, "traffic_light_green_min_s");
     env->traffic_light_yellow_min_s = (float) unpack(kwargs, "traffic_light_yellow_min_s");

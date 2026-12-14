@@ -25,6 +25,8 @@ def cache_domain_map_files(map_files, cache_domain_share):
 
 
 class Drive(opengigaflow.VecEnv):
+    cost_component_count = binding.RISK_COMPONENT_COUNT
+
     def __init__(
         self,
         reward_goal=1.0,
@@ -49,6 +51,9 @@ class Drive(opengigaflow.VecEnv):
         offroad_behavior="ignore",
         traffic_light_behavior="ignore",
         disable_red_light_infractions=False,
+        risk_costs_enabled=False,
+        risk_ttc_threshold_seconds=1.5,
+        exclude_hazard_rewards=False,
         disable_stop_sign_infractions=False,
         traffic_light_green_min_s=3.0,
         traffic_light_yellow_min_s=2.0,
@@ -234,6 +239,9 @@ class Drive(opengigaflow.VecEnv):
         self.offroad_behavior = infraction_behavior_values[offroad_behavior]
         self.traffic_light_behavior = infraction_behavior_values[traffic_light_behavior]
         self.disable_red_light_infractions = bool(disable_red_light_infractions)
+        self.risk_costs_enabled = bool(risk_costs_enabled)
+        self.risk_ttc_threshold_seconds = float(risk_ttc_threshold_seconds)
+        self.exclude_hazard_rewards = bool(exclude_hazard_rewards)
         self.disable_stop_sign_infractions = bool(disable_stop_sign_infractions)
         self.traffic_light_green_min_s = float(traffic_light_green_min_s)
         self.traffic_light_yellow_min_s = float(traffic_light_yellow_min_s)
@@ -497,6 +505,7 @@ class Drive(opengigaflow.VecEnv):
                 self.terminals[agent_start:agent_end],
                 self.truncations[agent_start:agent_end],
                 self.masks[agent_start:agent_end],
+                self.costs[agent_start:agent_end],
                 env_seed,
                 **self._env_init_kwargs(self.map_files[map_ids[env_idx]], agent_end - agent_start),
             )
@@ -539,6 +548,9 @@ class Drive(opengigaflow.VecEnv):
             "offroad_behavior": self.offroad_behavior,
             "traffic_light_behavior": self.traffic_light_behavior,
             "disable_red_light_infractions": self.disable_red_light_infractions,
+            "risk_costs_enabled": self.risk_costs_enabled,
+            "risk_ttc_threshold_seconds": self.risk_ttc_threshold_seconds,
+            "exclude_hazard_rewards": self.exclude_hazard_rewards,
             "disable_stop_sign_infractions": self.disable_stop_sign_infractions,
             "traffic_light_green_min_s": self.traffic_light_green_min_s,
             "traffic_light_yellow_min_s": self.traffic_light_yellow_min_s,
@@ -670,6 +682,7 @@ class Drive(opengigaflow.VecEnv):
     def step(self, actions):
         if self._eval_exhausted:
             self.rewards[:] = 0
+            self.costs[:] = 0
             self.terminals[:] = 0
             self.truncations[:] = 0
             return (self.observations, self.rewards, self.terminals, self.truncations, [])
@@ -715,6 +728,7 @@ class Drive(opengigaflow.VecEnv):
         self.truncations[:] = self.eval_mode
         if not self.eval_mode:
             self.rewards[:] = 0
+            self.costs[:] = 0
             self.terminals[:] = 0
         return (self.observations, self.rewards, self.terminals, self.truncations, info)
 

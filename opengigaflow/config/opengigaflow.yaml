@@ -258,6 +258,43 @@ policy:
   # Fused CUDA kernels for the per-slot encoders and their max-pool (same bf16 math, fewer activation bytes)
   fused_slot_encoder: true
   action_type: discrete
+risk:
+  # Risk-aware PPO-Lagrangian: a TCN risk critic over latent (collision/offroad) and transient (TTC) risk
+  enabled: false
+  # state_value: V_c(o_{t-H+1..t}); action_value: Q_c(o_{t-H+1..t}, a) per discrete action, V_c = E_pi[Q_c]
+  critic_type: state_value
+  # Transient risk: a step whose TTC lies below this threshold
+  ttc_threshold_seconds: 1.5
+  # Leave the collision and offroad penalties out of the reward; they then reach the actor only as risk
+  exclude_hazard_rewards: false
+  # Per-component cost discount gamma_c = exp(-env.dt / horizon_seconds)
+  latent_horizon_seconds: 3.0
+  transient_horizon_seconds: 1.0
+  # Risk estimate = latent_weight * latent + transient_weight * transient
+  latent_weight: 1.0
+  transient_weight: 1.0
+  gae_lambda: 0.95
+  learning_rate: 0.0003
+  update_epochs: 1
+  # Causal TCN over the last history_steps observations; block i uses dilation 2^i
+  history_steps: 5
+  tcn_channels: [32, 16]
+  tcn_kernel_size: 2
+  lagrangian:
+    # Actor advantage (A_task - lambda * A_risk) / (1 + lambda), lambda = softplus(parameter)
+    enabled: false
+    lambda_initial: 1.0
+    lambda_learning_rate: 0.03
+    # fixed: cost_limit; ewaf: (1 - ewaf_tightening) * EWMA forecast of the rollout's mean risk, starting at cost_limit
+    threshold_mode: fixed
+    # In risk-estimate units: the mean combined risk target over the rollout's decisions
+    cost_limit: 0.005
+    ewaf_alpha: 0.05
+    # The forecast moves at ewaf_catchup_alpha while the measured risk is off it by more than ewaf_catchup_band (relative)
+    ewaf_catchup_alpha: 0.5
+    ewaf_catchup_band: 0.5
+    ewaf_tightening: 0.1
+    min_cost_limit: 0.001
 train:
   seed: 42
   # Filename of the final model copy written into train.data_dir when training ends.

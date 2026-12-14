@@ -12,11 +12,11 @@ static PyObject *my_get(Drive *env);
 static void my_reseed(Drive *env, uint64_t seed);
 
 // env_init's positional NumPy buffers, in argument order; the seed follows them
-#define ENV_BUFFER_COUNT 6
+#define ENV_BUFFER_COUNT 7
 
 static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
-    if (PyTuple_Size(args) != 7) {
-        PyErr_SetString(PyExc_TypeError, "Environment requires 7 positional arguments");
+    if (PyTuple_Size(args) != ENV_BUFFER_COUNT + 1) {
+        PyErr_SetString(PyExc_TypeError, "Environment requires 8 positional arguments");
         return NULL;
     }
 
@@ -31,6 +31,7 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
         {"Terminals", 1, 0},
         {"Truncations", 1, 0},
         {"Masks", 0, 0},
+        {"Costs", 0, 0},
     };
     void *buffer_data[ENV_BUFFER_COUNT];
     for (int buffer_idx = 0; buffer_idx < ENV_BUFFER_COUNT; buffer_idx++) {
@@ -54,6 +55,14 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
             return NULL;
         }
         buffer_data[buffer_idx] = PyArray_DATA(array);
+    }
+    PyArrayObject *rewards_array = (PyArrayObject *) PyTuple_GetItem(args, 2);
+    PyArrayObject *costs_array = (PyArrayObject *) PyTuple_GetItem(args, 6);
+    if (PyArray_TYPE(costs_array) != NPY_FLOAT32 || PyArray_NDIM(costs_array) != 2
+        || PyArray_DIM(costs_array, 0) != PyArray_DIM(rewards_array, 0)
+        || PyArray_DIM(costs_array, 1) != RISK_COMPONENT_COUNT) {
+        PyErr_Format(PyExc_ValueError, "Costs must be float32 of shape (agents, %d)", RISK_COMPONENT_COUNT);
+        return NULL;
     }
     PyObject *seed_arg = PyTuple_GetItem(args, ENV_BUFFER_COUNT);
     if (!PyObject_TypeCheck(seed_arg, &PyLong_Type)) {
@@ -92,6 +101,7 @@ static PyObject *env_init(PyObject *self, PyObject *args, PyObject *kwargs) {
     env->terminals = buffer_data[3];
     env->truncations = buffer_data[4];
     env->masks = buffer_data[5];
+    env->costs = buffer_data[6];
 
     int init_status = my_init(env, kwargs);
     Py_DECREF(kwargs);
@@ -1118,6 +1128,9 @@ PyMODINIT_FUNC PyInit_binding(void) {
     PyModule_AddIntConstant(m, "EGO_FEATURES", EGO_FEATURES);
     PyModule_AddIntConstant(m, "GOAL_FEATURES", GOAL_FEATURES);
     PyModule_AddIntConstant(m, "MAX_GOALS", MAX_GOALS);
+    PyModule_AddIntConstant(m, "RISK_COMPONENT_COUNT", RISK_COMPONENT_COUNT);
+    PyModule_AddIntConstant(m, "RISK_LATENT_IDX", RISK_LATENT_IDX);
+    PyModule_AddIntConstant(m, "RISK_TRANSIENT_IDX", RISK_TRANSIENT_IDX);
     PyModule_AddIntConstant(m, "AGENT_F32_FIELDS", AGENT_F32_FIELDS);
     PyModule_AddIntConstant(m, "AGENT_F32_GOAL_RADIUS_IDX", AGENT_F32_GOAL_RADIUS_IDX);
     PyModule_AddIntConstant(m, "AGENT_I32_FIELDS", AGENT_I32_FIELDS);

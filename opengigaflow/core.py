@@ -15,6 +15,7 @@ def set_buffers(env, buf=None):
         atn_space = env.single_action_space
         env.observations = np.zeros((env.num_agents, *obs_space.shape), dtype=obs_space.dtype)
         env.rewards = np.zeros(env.num_agents, dtype=np.float32)
+        env.costs = np.zeros((env.num_agents, env.cost_component_count), dtype=np.float32)
         env.terminals = np.zeros(env.num_agents, dtype=bool)
         env.truncations = np.zeros(env.num_agents, dtype=bool)
         env.masks = np.ones(env.num_agents, dtype=bool)
@@ -22,6 +23,7 @@ def set_buffers(env, buf=None):
     else:
         env.observations = buf["observations"]
         env.rewards = buf["rewards"]
+        env.costs = buf["costs"]
         env.terminals = buf["terminals"]
         env.truncations = buf["truncations"]
         env.masks = buf["masks"]
@@ -29,6 +31,8 @@ def set_buffers(env, buf=None):
 
 
 class VecEnv:
+    cost_component_count = 0
+
     def __init__(self, buf=None):
         if not hasattr(self, "single_observation_space"):
             raise APIUsageError(ENV_ERROR.format("single_observation_space"))

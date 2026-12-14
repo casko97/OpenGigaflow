@@ -1,0 +1,55 @@
+import pytest
+
+import opengigaflow
+from opengigaflow.config_schema import validate_opengigaflow_config
+from opengigaflow.rl import load_config
+
+
+def risk_config(*overrides):
+    return load_config("opengigaflow", overrides=list(overrides))
+
+
+def test_defaults_leave_risk_off_and_validate():
+    args = risk_config()
+    assert not args["risk"]["enabled"]
+    assert not args["risk"]["lagrangian"]["enabled"]
+    validate_opengigaflow_config(args, "test")
+
+
+@pytest.mark.parametrize("critic_type", ["state_value", "action_value"])
+def test_full_risk_setup_validates(critic_type):
+    args = risk_config(
+        "risk.enabled=true",
+        f"risk.critic_type={critic_type}",
+        "risk.exclude_hazard_rewards=true",
+        "risk.lagrangian.enabled=true",
+        "risk.lagrangian.threshold_mode=ewaf",
+    )
+    validate_opengigaflow_config(args, "test")
+
+
+@pytest.mark.parametrize(
+    "overrides,message",
+    [
+        (["risk.lagrangian.enabled=true"], "requires risk.enabled"),
+        (["risk.enabled=true", "risk.exclude_hazard_rewards=true"], "requires risk.lagrangian.enabled"),
+        (["risk.enabled=true", "risk.latent_weight=0", "risk.transient_weight=0"], "must not both be 0"),
+        (["risk.lagrangian.min_cost_limit=0.01"], "must not exceed risk.lagrangian.cost_limit"),
+        (["risk.lagrangian.ewaf_catchup_alpha=0.01"], "must be at least ewaf_alpha"),
+        (["risk.tcn_channels=[]"], "non-empty list"),
+        (["risk.enabled=true", "env.collision_behavior=ignore"], "must be stop when risk.enabled"),
+        (
+            ["risk.enabled=true", "risk.critic_type=action_value", "policy.action_type=continuous"],
+            "requires policy.action_type=discrete",
+        ),
+    ],
+)
+def test_invalid_risk_combinations_are_rejected(overrides, message):
+    args = risk_config(*overrides)
+    with pytest.raises(opengigaflow.APIUsageError, match=message):
+        validate_opengigaflow_config(args, "test")
+
+
+def test_unknown_critic_type_is_rejected_at_load():
+    with pytest.raises(opengigaflow.APIUsageError, match="critic_type"):
+        risk_config("risk.critic_type=distributional")

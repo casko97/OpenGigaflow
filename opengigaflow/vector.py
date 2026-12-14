@@ -95,6 +95,7 @@ class Serial:
         self.single_action_space = driver_env.single_action_space
         self.action_space = opengigaflow.spaces.joint_space(self.single_action_space, self.agents_per_batch)
 
+        self.cost_component_count = driver_env.cost_component_count
         driver_env.close()
 
         set_buffers(self, buf)
@@ -107,6 +108,7 @@ class Serial:
             buf_i = dict(
                 observations=self.observations[ptr:end],
                 rewards=self.rewards[ptr:end],
+                costs=self.costs[ptr:end],
                 terminals=self.terminals[ptr:end],
                 truncations=self.truncations[ptr:end],
                 masks=self.masks[ptr:end],
@@ -154,6 +156,9 @@ class Serial:
             self.agent_ids,
             self.masks,
         )
+
+    def batch_costs(self):
+        return self.costs
 
     def close(self):
         for env in self.envs:
@@ -213,6 +218,7 @@ def _worker_process(
     transport_dtype,
     atn_shape,
     atn_dtype,
+    cost_component_count,
     num_agents,
     num_workers,
     worker_idx,
@@ -241,6 +247,7 @@ def _worker_process(
     buf = dict(
         observations=env_observations,
         rewards=np.ndarray(shape, dtype=np.float32, buffer=shm["rewards"])[worker_idx],
+        costs=np.ndarray((*shape, cost_component_count), dtype=np.float32, buffer=shm["costs"])[worker_idx],
         terminals=np.ndarray(shape, dtype=bool, buffer=shm["terminals"])[worker_idx],
         truncations=np.ndarray(shape, dtype=bool, buffer=shm["truncateds"])[worker_idx],
         masks=np.ndarray(shape, dtype=bool, buffer=shm["masks"])[worker_idx],
@@ -309,6 +316,7 @@ class Multiprocessing:
         atn_dtype = atn_space.dtype
 
         atn_ctype = np.ctypeslib.as_ctypes_type(atn_dtype)
+        self.cost_component_count = cost_component_count = driver_env.cost_component_count
 
         self.single_observation_space = driver_env.single_observation_space
         self.single_action_space = driver_env.single_action_space
@@ -328,6 +336,7 @@ class Multiprocessing:
             observations=process_context.RawArray(obs_ctype, num_agents * int(np.prod(obs_shape))),
             actions=process_context.RawArray(atn_ctype, num_agents * int(np.prod(atn_shape))),
             rewards=process_context.RawArray("f", num_agents),
+            costs=process_context.RawArray("f", num_agents * cost_component_count),
             terminals=process_context.RawArray("b", num_agents),
             truncateds=process_context.RawArray("b", num_agents),
             masks=process_context.RawArray("b", num_agents),
@@ -339,6 +348,7 @@ class Multiprocessing:
         self.buf = dict(
             observations=np.ndarray((*shape, *obs_shape), dtype=transport_dtype, buffer=self.shm["observations"]),
             rewards=np.ndarray(shape, dtype=np.float32, buffer=self.shm["rewards"]),
+            costs=np.ndarray((*shape, cost_component_count), dtype=np.float32, buffer=self.shm["costs"]),
             terminals=np.ndarray(shape, dtype=bool, buffer=self.shm["terminals"]),
             truncations=np.ndarray(shape, dtype=bool, buffer=self.shm["truncateds"]),
             masks=np.ndarray(shape, dtype=bool, buffer=self.shm["masks"]),
@@ -380,6 +390,7 @@ class Multiprocessing:
                     transport_dtype,
                     atn_shape,
                     atn_dtype,
+                    cost_component_count,
                     agents_per_worker,
                     num_workers,
                     worker_idx,
@@ -440,6 +451,9 @@ class Multiprocessing:
         agent_ids = self.agent_ids[self.batch_slice].ravel()
         masks = buf["masks"][self.batch_slice].ravel()
         return observations, rewards, terminals, truncations, infos, agent_ids, masks
+
+    def batch_costs(self):
+        return self.buf["costs"][self.batch_slice].reshape(self.agents_per_batch, self.cost_component_count)
 
     def send(self, actions):
         actions = send_precheck(self, actions).reshape(self.atn_batch_shape)

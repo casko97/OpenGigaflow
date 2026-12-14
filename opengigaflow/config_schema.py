@@ -412,6 +412,49 @@ class EvaluationConfig:
     action_selection: ActionSelection = MISSING
 
 
+class RiskCriticType(Enum):
+    state_value = 0
+    action_value = 1
+
+
+class RiskThresholdMode(Enum):
+    fixed = 0
+    ewaf = 1
+
+
+@dataclass
+class RiskLagrangianConfig:
+    enabled: bool = False
+    lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
+    lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.03)
+    threshold_mode: RiskThresholdMode = RiskThresholdMode.fixed
+    cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.005)
+    ewaf_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.05)
+    ewaf_catchup_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
+    ewaf_catchup_band: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.5)
+    ewaf_tightening: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.1)
+    min_cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.001)
+
+
+@dataclass
+class RiskConfig:
+    enabled: bool = False
+    critic_type: RiskCriticType = RiskCriticType.state_value
+    ttc_threshold_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.5)
+    exclude_hazard_rewards: bool = False
+    latent_horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 3.0)
+    transient_horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
+    latent_weight: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 1.0)
+    transient_weight: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 1.0)
+    gae_lambda: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.95)
+    learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.0003)
+    update_epochs: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 1)
+    history_steps: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 5)
+    tcn_channels: list[int] = field(default_factory=lambda: [32, 16])
+    tcn_kernel_size: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 2)
+    lagrangian: RiskLagrangianConfig = field(default_factory=RiskLagrangianConfig)
+
+
 @dataclass
 class OpenGigaFlowConfig:
     load_model_path: str | None = MISSING
@@ -428,6 +471,7 @@ class OpenGigaFlowConfig:
     policy: DrivePolicyConfig = MISSING
     train: TrainingConfig = MISSING
     eval: EvaluationConfig | None = None
+    risk: RiskConfig = field(default_factory=RiskConfig)
 
     # Absent from the YAML; normalization materializes these defaults.
     no_model_upload: bool = False
@@ -532,6 +576,7 @@ def _validate_cross_field_constraints(config, context):
 
     if env["num_goals"] > binding.MAX_GOALS:
         _raise_config_error(context, "env.num_goals", f"must not exceed {binding.MAX_GOALS}")
+    _validate_risk_config(config, context)
 
     train = config["train"]
     if train["render_num_maps"] is not None and train["render_num_maps"] > config["env"]["num_maps"]:
@@ -622,6 +667,31 @@ def _validate_cross_field_constraints(config, context):
         _validate_value_constraint(vector_config["batch_size"], POSITIVE_INT_CONSTRAINT, context, "vec.batch_size")
     if vector_config["seed"] is not None and vector_config["seed"] > MAX_C_SEED:
         _raise_config_error(context, "vec.seed", f"must not exceed the C RNG maximum {MAX_C_SEED}")
+
+
+def _validate_risk_config(config, context):
+    risk = config["risk"]
+    lagrangian = risk["lagrangian"]
+    if not risk["tcn_channels"] or any(channels <= 0 for channels in risk["tcn_channels"]):
+        _raise_config_error(context, "risk.tcn_channels", "must be a non-empty list of positive integers")
+    if risk["latent_weight"] + risk["transient_weight"] <= 0.0:
+        _raise_config_error(context, "risk.latent_weight", "and risk.transient_weight must not both be 0")
+    if lagrangian["min_cost_limit"] > lagrangian["cost_limit"]:
+        _raise_config_error(context, "risk.lagrangian.min_cost_limit", "must not exceed risk.lagrangian.cost_limit")
+    if lagrangian["ewaf_catchup_alpha"] < lagrangian["ewaf_alpha"]:
+        _raise_config_error(context, "risk.lagrangian.ewaf_catchup_alpha", "must be at least ewaf_alpha")
+    if lagrangian["enabled"] and not risk["enabled"]:
+        _raise_config_error(context, "risk.lagrangian.enabled", "requires risk.enabled")
+    if risk["exclude_hazard_rewards"] and not lagrangian["enabled"]:
+        _raise_config_error(context, "risk.exclude_hazard_rewards", "requires risk.lagrangian.enabled")
+    if not risk["enabled"]:
+        return
+    if risk["critic_type"] == "action_value" and config["policy"]["action_type"] != "discrete":
+        _raise_config_error(context, "risk.critic_type", "action_value requires policy.action_type=discrete")
+    # a latent event ends the agent's decisions, so its discounted count is a probability
+    for behavior_key in ("collision_behavior", "offroad_behavior"):
+        if config["env"][behavior_key] != "stop":
+            _raise_config_error(context, f"env.{behavior_key}", "must be stop when risk.enabled")
 
 
 def validate_opengigaflow_config(config, context) -> None:

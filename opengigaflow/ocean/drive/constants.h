@@ -329,6 +329,11 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 // Time to collision
 #define DEFAULT_TTC 5.0f // when no vehicle ahead
 
+// Risk cost components, one float each per agent in Drive.costs
+#define RISK_LATENT_IDX 0
+#define RISK_TRANSIENT_IDX 1
+#define RISK_COMPONENT_COUNT 2
+
 // Distance to collision
 #define DTC_FRONT_CONE_COS_THRESHOLD -0.90f       // 308 degree cone centered on ego heading (+-154 deg)
 #define DTC_OPPOSITE_HEADING_COS_THRESHOLD -0.90f // Exclude near-perfect opposite directions

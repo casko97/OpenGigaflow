@@ -131,6 +131,7 @@ struct Drive {
     float *observations;
     float *actions;
     float *rewards;
+    float *costs; // [active_agent_count, RISK_COMPONENT_COUNT]
     unsigned char *terminals;
     unsigned char *truncations;
     unsigned char *masks;
@@ -199,6 +200,9 @@ struct Drive {
     int offroad_behavior;
     int traffic_light_behavior;
     int disable_red_light_infractions;
+    int risk_costs_enabled;
+    float risk_ttc_threshold_seconds;
+    int exclude_hazard_rewards;
     int disable_stop_sign_infractions;
     float traffic_light_green_min_s;  // training cycles: green ~ U(min, TL_DEFAULT_GREEN_DURATION)
     float traffic_light_yellow_min_s; // training cycles: yellow ~ U(min, max)
@@ -4263,6 +4267,19 @@ static void compute_metrics(Drive *env, int agent_idx, int log_idx) {
     }
 }
 
+static void compute_risk_costs(Drive *env, int i) {
+    int agent_idx = env->active_agent_indices[i];
+    Agent *agent = &env->agents[agent_idx];
+    float *agent_costs = &env->costs[i * RISK_COMPONENT_COUNT];
+    bool latent_event = agent->metrics_array[COLLISION_IDX] > 0.0f || agent->metrics_array[OFFROAD_IDX] > 0.0f;
+    // compute_rewards recomputes or resets TTC_IDX afterwards
+    compute_agent_ttc(env, agent_idx);
+    bool close_conflict = agent->metrics_array[TTC_IDX] < env->risk_ttc_threshold_seconds;
+    // components mutually exclusive: an event step is not also a close conflict
+    agent_costs[RISK_LATENT_IDX] = latent_event ? 1.0f : 0.0f;
+    agent_costs[RISK_TRANSIENT_IDX] = (close_conflict && !latent_event) ? 1.0f : 0.0f;
+}
+
 static void compute_rewards(Drive *env, int i) {
     int agent_idx = env->active_agent_indices[i];
     Agent *agent = &env->agents[agent_idx];
@@ -4270,7 +4287,9 @@ static void compute_rewards(Drive *env, int i) {
 
     if (agent->metrics_array[COLLISION_IDX] > 0.0f) {
         // grows with speed (-2 extra at 20 m/s), so braking before an unavoidable collision pays
-        float reward_collision = -(agent->reward_coefs[REWARD_COEF_COLLISION] + 0.1f * agent->sim_speed);
+        float reward_collision = env->exclude_hazard_rewards
+            ? 0.0f
+            : -(agent->reward_coefs[REWARD_COEF_COLLISION] + 0.1f * agent->sim_speed);
         env->rewards[i] += reward_collision;
         agent_log->collision_rate = 1.0f;
         agent_log->pedestrian_collision_rate
@@ -4279,7 +4298,7 @@ static void compute_rewards(Drive *env, int i) {
     }
 
     if (agent->metrics_array[OFFROAD_IDX] > 0.0f) {
-        float reward_offroad = -agent->reward_coefs[REWARD_COEF_OFFROAD];
+        float reward_offroad = env->exclude_hazard_rewards ? 0.0f : -agent->reward_coefs[REWARD_COEF_OFFROAD];
         env->rewards[i] += reward_offroad;
         agent_log->offroad_rate = 1.0f;
         agent_log->reward_offroad += reward_offroad;
@@ -5096,6 +5115,7 @@ void c_reset(Drive *env) {
 
 void c_step(Drive *env) {
     memset(env->rewards, 0, env->active_agent_count * sizeof(float));
+    memset(env->costs, 0, env->active_agent_count * RISK_COMPONENT_COUNT * sizeof(float));
     memset(env->terminals, 0, env->active_agent_count * sizeof(unsigned char));
     memset(env->truncations, 0, env->active_agent_count * sizeof(unsigned char));
     // eval scores a scenario once: the env holds after its episode so it is not replayed within the window
@@ -5150,6 +5170,9 @@ void c_step(Drive *env) {
             continue;
         }
         compute_metrics(env, agent_idx, i);
+        if (env->risk_costs_enabled) {
+            compute_risk_costs(env, i);
+        }
         compute_rewards(env, i);
     }
 

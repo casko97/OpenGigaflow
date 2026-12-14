@@ -1,4 +1,5 @@
 import contextlib
+import math
 
 from torch import nn
 import torch
@@ -9,6 +10,12 @@ from opengigaflow.ocean.drive import binding
 from opengigaflow.ocean.fused_slot_encoder import fused_encode_and_pool, fused_encoder_active, validate_fused_encoder
 
 ACTIVATIONS = {"relu": nn.ReLU, "tanh": nn.Tanh, "gelu": nn.GELU}
+DISCRETE_ACTION_CLASS_COUNT = len(binding.JERK_LONG) * len(binding.JERK_LAT)
+RISK_COMPONENT_COUNT = binding.RISK_COMPONENT_COUNT
+RISK_CRITIC_STATE_VALUE = "state_value"
+RISK_CRITIC_ACTION_VALUE = "action_value"
+RISK_HEAD_OUTPUT_STD = 0.01
+RISK_INITIAL_COST_PROBABILITY = 0.01
 SLOT_COUNT_ATTRIBUTE_BY_ENCODER = {
     "lane_encoder": "obs_slots_lane_kept",
     "boundary_encoder": "obs_slots_boundary_kept",
@@ -385,3 +392,133 @@ class Drive(nn.Module):
         )
         # low-precision matmul can overshoot the [-1, 1] bounds by an epsilon
         return torch.stack([mean_long_norm, mean_physical[..., 1] / self.action_lat_scale], dim=-1).clamp_(-1.0, 1.0)
+
+
+class CausalTemporalBlock(nn.Module):
+    """Two dilated causal convolutions with a residual path, as in a TCN."""
+
+    def __init__(self, in_channels, out_channels, kernel_size, dilation):
+        super().__init__()
+        self.left_padding = (kernel_size - 1) * dilation
+        self.first_conv = nn.Conv1d(in_channels, out_channels, kernel_size, dilation=dilation)
+        self.second_conv = nn.Conv1d(out_channels, out_channels, kernel_size, dilation=dilation)
+        self.residual = nn.Conv1d(in_channels, out_channels, 1) if in_channels != out_channels else nn.Identity()
+
+    def forward(self, sequence):
+        hidden = F.relu(self.first_conv(F.pad(sequence, (self.left_padding, 0))))
+        hidden = F.relu(self.second_conv(F.pad(hidden, (self.left_padding, 0))))
+        return F.relu(hidden + self.residual(sequence))
+
+
+class RiskCritic(nn.Module):
+    """TCN cost logits [N, components, action columns] from an agent's recent observations; shares nothing with the policy."""
+
+    def __init__(
+        self,
+        env,
+        critic_type: str,
+        history_steps: int,
+        tcn_channels: list,
+        tcn_kernel_size: int,
+        component_horizon_seconds: list,
+        component_weights: list,
+        ego_input_size: int,
+        partner_input_size: int,
+        lane_input_size: int,
+        boundary_input_size: int,
+        traffic_control_input_size: int,
+        context_input_size: int,
+        backbone_hidden_size: int,
+        backbone_num_layers: int,
+        critic_hidden_size: int,
+        critic_num_layers: int,
+        encoder_activation: str,
+        encoder_layer_norm: bool,
+        backbone_activation: str,
+        backbone_layer_norm: bool,
+        critic_head_layer_norm: bool,
+        fused_slot_encoder: bool,
+    ):
+        super().__init__()
+        if critic_type not in (RISK_CRITIC_STATE_VALUE, RISK_CRITIC_ACTION_VALUE):
+            raise ValueError(f"unknown risk critic type {critic_type!r}")
+        if len(component_horizon_seconds) != RISK_COMPONENT_COUNT or len(component_weights) != RISK_COMPONENT_COUNT:
+            raise ValueError(f"the risk critic needs {RISK_COMPONENT_COUNT} horizons and weights")
+        self.critic_type = critic_type
+        self.history_steps = history_steps
+        self.action_column_count = DISCRETE_ACTION_CLASS_COUNT if critic_type == RISK_CRITIC_ACTION_VALUE else 1
+        self.risk_backbone = DriveBackbone(
+            env=env,
+            ego_input_size=ego_input_size,
+            partner_input_size=partner_input_size,
+            lane_input_size=lane_input_size,
+            boundary_input_size=boundary_input_size,
+            traffic_control_input_size=traffic_control_input_size,
+            context_input_size=context_input_size,
+            backbone_hidden_size=backbone_hidden_size,
+            backbone_num_layers=backbone_num_layers,
+            encoder_activation=encoder_activation,
+            encoder_layer_norm=encoder_layer_norm,
+            backbone_activation=backbone_activation,
+            backbone_layer_norm=backbone_layer_norm,
+            fused_slot_encoder=fused_slot_encoder,
+        )
+        temporal_blocks = []
+        in_channels = self.risk_backbone.out_dim
+        for level, out_channels in enumerate(tcn_channels):
+            temporal_blocks.append(CausalTemporalBlock(in_channels, out_channels, tcn_kernel_size, 2**level))
+            in_channels = out_channels
+        self.risk_temporal = nn.Sequential(*temporal_blocks)
+        self.risk_head = build_mlp_head(
+            in_channels,
+            critic_hidden_size,
+            critic_num_layers,
+            critic_head_layer_norm,
+            RISK_COMPONENT_COUNT * self.action_column_count,
+            RISK_HEAD_OUTPUT_STD,
+        )
+        initial_cost_logit = math.log(RISK_INITIAL_COST_PROBABILITY / (1.0 - RISK_INITIAL_COST_PROBABILITY))
+        nn.init.constant_(self.risk_head[-1].bias, initial_cost_logit)
+        # buffers travel with the weights, so a checkpoint cannot be paired with another run's horizons or weights
+        self.register_buffer("component_horizon_seconds", torch.tensor(component_horizon_seconds, dtype=torch.float64))
+        self.register_buffer("component_weights", torch.tensor(component_weights, dtype=torch.float32))
+
+    @property
+    def embedding_size(self):
+        return self.risk_backbone.out_dim
+
+    def embed(self, observations):
+        return self.risk_backbone(observations)
+
+    def risk_logits(self, embedding_windows, history_lengths):
+        """Cost logits from [N, history_steps, E] windows, oldest first; history_lengths counts the valid earlier steps."""
+        steps_back = torch.arange(self.history_steps - 1, -1, -1, device=embedding_windows.device)
+        valid_steps = steps_back.unsqueeze(0) <= history_lengths.unsqueeze(1)
+        # steps before the episode start read as zeros, like the causal padding
+        sequence = (embedding_windows.float() * valid_steps.unsqueeze(2)).transpose(1, 2)
+        with torch.autocast(device_type=sequence.device.type, enabled=False):
+            temporal_hidden = self.risk_temporal(sequence)[:, :, -1]
+            cost_logits = self.risk_head(temporal_hidden)
+        return cost_logits.view(-1, RISK_COMPONENT_COUNT, self.action_column_count)
+
+    def forward(self, observation_windows, history_lengths):
+        window_count, history_steps = observation_windows.shape[:2]
+        embeddings = self.embed(observation_windows.reshape(window_count * history_steps, -1))
+        return self.risk_logits(embeddings.view(window_count, history_steps, -1), history_lengths)
+
+
+def risk_component_values(cost_logits, action_logits):
+    """V_c per component [N, components]; an action-value critic averages Q_c over pi(a | o)."""
+    action_costs = torch.sigmoid(cost_logits.float())
+    if action_costs.shape[2] == 1:
+        return action_costs[:, :, 0]
+    action_probabilities = torch.softmax(action_logits.float(), dim=-1)
+    return (action_probabilities.unsqueeze(1) * action_costs).sum(dim=2)
+
+
+def taken_cost_logits(cost_logits, actions):
+    """The logits the critic is fit on [N, components]: Q_c of the taken action, or V_c's single column."""
+    if cost_logits.shape[2] == 1:
+        return cost_logits[:, :, 0]
+    taken_actions = actions.long().view(-1, 1, 1).expand(-1, cost_logits.shape[1], 1)
+    return cost_logits.gather(2, taken_actions).squeeze(2)

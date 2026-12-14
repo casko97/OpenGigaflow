@@ -125,6 +125,80 @@ static void init_reward_env(Drive *env, Agent *agent, Log *log, int *active, flo
     agent->metrics_array[LANE_ANGLE_IDX] = 1.0f;
 }
 
+static int test_reward_excludes_hazard_terms(void) {
+    Drive env;
+    Agent agent;
+    Log log;
+    int active[1];
+    float reward[1] = {0};
+
+    init_reward_env(&env, &agent, &log, active, reward);
+    env.exclude_hazard_rewards = 1;
+    agent.sim_speed = 10.0f;
+    agent.metrics_array[COLLISION_IDX] = 1.0f;
+    agent.metrics_array[OFFROAD_IDX] = 1.0f;
+    compute_rewards(&env, 0);
+    EXPECT_NEAR(env.rewards[0], 0.0f, 1e-5f);
+    EXPECT_NEAR(log.reward_collision, 0.0f, 1e-5f);
+    EXPECT_NEAR(log.reward_offroad, 0.0f, 1e-5f);
+    EXPECT_NEAR(log.collision_rate, 1.0f, 1e-5f);
+    EXPECT_NEAR(log.offroad_rate, 1.0f, 1e-5f);
+    return 0;
+}
+
+static void init_risk_env(
+    Drive *env,
+    Agent agents[2],
+    int active[2],
+    float costs[2 * RISK_COMPONENT_COUNT],
+    float lead_x) {
+    memset(env, 0, sizeof(*env));
+    agents[0] = drive_test_agent(0.0f, 0.0f, 0.0f);
+    agents[0].sim_vx = 10.0f;
+    agents[1] = drive_test_agent(lead_x, 0.0f, 0.0f);
+    active[0] = 0;
+    active[1] = 1;
+    memset(costs, 0, 2 * RISK_COMPONENT_COUNT * sizeof(float));
+    env->agents = agents;
+    env->active_agent_indices = active;
+    env->active_agent_count = 2;
+    env->num_agents = 2;
+    env->costs = costs;
+    env->risk_costs_enabled = 1;
+    env->risk_ttc_threshold_seconds = 1.5f;
+}
+
+static int test_risk_costs_components(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    // closing at 10 m/s over a 4 m bumper gap: TTC 0.4 s
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 0.0f, 1e-6f);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 1.0f, 1e-6f);
+
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    agents[0].metrics_array[COLLISION_IDX] = 1.0f;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 1.0f, 1e-6f);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0f, 1e-6f);
+
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    agents[0].metrics_array[OFFROAD_IDX] = 1.0f;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 1.0f, 1e-6f);
+
+    // a 36 m gap at 10 m/s: TTC 3.6 s, above the threshold
+    init_risk_env(&env, agents, active, costs, 40.0f);
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 0.0f, 1e-6f);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0f, 1e-6f);
+    return 0;
+}
+
 static int test_reward_terminal_components(void) {
     Drive env;
     Agent agent;
@@ -508,6 +582,8 @@ int main(void) {
     RUN_TEST(test_lane_speed_limit_column);
     RUN_TEST(test_observation_zero_fill_and_valid_counts);
     RUN_TEST(test_reward_terminal_components);
+    RUN_TEST(test_reward_excludes_hazard_terms);
+    RUN_TEST(test_risk_costs_components);
     RUN_TEST(test_reward_goal_speed_gating);
     RUN_TEST(test_reward_coef_goal_speed_pinned);
     RUN_TEST(test_partner_obs_relative_velocity);

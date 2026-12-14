@@ -51,13 +51,8 @@ from opengigaflow.config_schema import (
     validate_opengigaflow_resources,
 )
 
-
-try:
-    from opengigaflow import _C
-except ImportError:
-    raise ImportError(
-        "Failed to import C/CUDA advantage kernel. If you have non-default PyTorch, try installing with --no-build-isolation"
-    )
+from opengigaflow.advantage import compute_puff_advantage
+from opengigaflow import risk as risk_learning
 
 import rich
 import rich.traceback
@@ -71,10 +66,6 @@ import signal  # Aggressively exit on ctrl+c
 
 signal.signal(signal.SIGINT, lambda sig, frame: os._exit(0))
 
-from torch.utils.cpp_extension import CUDA_HOME, ROCM_HOME  # noqa: E402
-
-# assumes the op was built with its CUDA kernel whenever torch finds a CUDA / HIP toolkit at import (as setup.py does)
-ADVANTAGE_CUDA = bool(CUDA_HOME or ROCM_HOME)
 TRAINER_STATE_VERSION = 2
 HIDDEN_DASHBOARD_METRICS = {
     "comfort_score",
@@ -142,7 +133,9 @@ def logits_to_float(logits):
 
 
 class PPOTrainer:
-    def __init__(self, config, vecenv, policy, logger=None):
+    risk_learner = None
+
+    def __init__(self, config, vecenv, policy, logger=None, risk_critic=None, risk_config=None):
         allow_tf32 = config["tf32"]
         torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
@@ -284,6 +277,21 @@ class PPOTrainer:
         if use_cuda and precision == "bfloat16":
             self.amp_context = torch.amp.autocast(device_type="cuda", dtype=getattr(torch, precision))
 
+        if risk_critic is not None:
+            self.risk_learner = risk_learning.RiskLearner(
+                risk_config,
+                config,
+                risk_critic,
+                segments,
+                horizon,
+                total_agents,
+                obs_space.shape,
+                obs_dtype,
+                self.minibatch_size,
+                vecenv.driver_env.dt,
+                self.amp_context,
+            )
+
         self.config = config
         self.vecenv = vecenv
         # Workers already exist; registration belongs to this rank's CUDA context.
@@ -320,6 +328,10 @@ class PPOTrainer:
         self.last_log_step = self.global_step
         self.best_score = state["best_score"]
         self.ema_max = state["ema_max"]
+        if self.risk_learner is not None:
+            if "risk_state" not in state:
+                raise ValueError(f"{path} holds no risk critic state, but risk.enabled is set")
+            self.risk_learner.load_state_dict(state["risk_state"])
         restore_rng_state(state["rng_state"])
         print(f"Resumed training from {path}: epoch={self.epoch}, global_step={self.global_step}")
 
@@ -345,6 +357,8 @@ class PPOTrainer:
         device = config["device"]
         if hasattr(self.vecenv, "bind_driver_thread"):
             self.vecenv.bind_driver_thread()
+        if self.risk_learner is not None:
+            self.risk_learner.begin_rollout()
 
         full_rows = 0
         while full_rows < self.segments:
@@ -360,6 +374,8 @@ class PPOTrainer:
             # .float() is a no-op for float32 rollouts and widens float16 ones
             o_device = torch.as_tensor(o).to(device=device, dtype=self.observations.dtype, non_blocking=True).float()
             r = torch.as_tensor(r).to(device)
+            if self.risk_learner is not None:
+                costs = torch.as_tensor(self.vecenv.batch_costs()).to(device)
             d = torch.as_tensor(d).to(device)
             t = torch.as_tensor(t).to(device)
             m = torch.as_tensor(mask).to(device)
@@ -389,6 +405,10 @@ class PPOTrainer:
                     trunc_mask = (t > 0) & (d == 0)
                     r = r + trunc_mask.to(r.dtype) * config["gamma"] * value.flatten().float()
                 self.rewards[batch_rows, l] = r
+                if self.risk_learner is not None:
+                    self.risk_learner.record_step(
+                        env_id, batch_rows, l, o_device, logits, costs, ((t > 0) & (d == 0)).float(), done_mask.bool()
+                    )
                 self.terminals[batch_rows, l] = done_mask.bool()
                 self.values[batch_rows, l] = value.flatten().float()
                 self.masks[batch_rows, l] = m
@@ -438,7 +458,13 @@ class PPOTrainer:
         profile("train", epoch)
         profile("train_misc", epoch, nest=True)
         losses = defaultdict(float)
-        self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch)
+        risk_advantages = None
+        if self.risk_learner is not None:
+            risk_advantages, risk_stats = self.risk_learner.update(
+                self.observations, self.actions, self.terminals, self.masks
+            )
+            losses.update(risk_stats)
+        self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch, risk_advantages)
 
         profile("train_misc", epoch)
         if config["anneal_lr"]:
@@ -556,11 +582,13 @@ class PPOTrainer:
         advantages = advantages.masked_fill(~masks, 0.0)
         return advantages, advantages + self.values, masks
 
-    def _train_ppo_transition(self, losses, profile, epoch):
+    def _train_ppo_transition(self, losses, profile, epoch, risk_advantages=None):
         config = self.config
         device = config["device"]
 
         advantages, returns, masks = self._compute_advantages()
+        if risk_advantages is not None:
+            advantages = self.risk_learner.combine_advantages(advantages, risk_advantages, masks)
 
         obs_shape = self.vecenv.single_observation_space.shape
         flat_obs = self.observations.reshape(-1, *obs_shape)
@@ -786,6 +814,8 @@ class PPOTrainer:
             "ema_max": self.ema_max,
             "rng_state": capture_rng_state(),
         }
+        if self.risk_learner is not None:
+            state["risk_state"] = self.risk_learner.state_dict()
         state_path = os.path.join(path, "trainer_state.pt")
         torch.save(state, state_path + ".tmp")
         os.rename(state_path + ".tmp", state_path)
@@ -900,18 +930,6 @@ class PPOTrainer:
             console.print(dashboard)
 
         print("\033[0;0H" + capture.get())
-
-
-def compute_puff_advantage(values, rewards, terminals, gamma, gae_lambda):
-    """GAE advantages; CPU fallback when torch finds no CUDA / HIP toolkit at import (ADVANTAGE_CUDA false)."""
-    device = values.device
-    if not ADVANTAGE_CUDA:
-        values = values.cpu()
-        rewards = rewards.cpu()
-        terminals = terminals.cpu()
-    advantages = torch.zeros_like(values)
-    torch.ops.opengigaflow.compute_puff_advantage(values, rewards, terminals, advantages, gamma, gae_lambda)
-    return advantages.to(device)
 
 
 def abbreviate(num):
@@ -1340,6 +1358,13 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
         model.forward_eval = policy.forward_eval
         policy = model
 
+    # built after the policy, so the policy's initialization draws match a run without the risk critic
+    risk_critic = None
+    if args["risk"]["enabled"]:
+        risk_critic = risk_learning.build_risk_critic(
+            args["risk"], args["policy"], vecenv.driver_env, torch_device(args["train"]["device"])
+        )
+
     # Set before the logger so the run config the logger uploads carries it too.
     args["git"] = _get_git_metadata()
 
@@ -1358,7 +1383,7 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
     train_config = dict(**args["train"], env=env_name, run_name=args["run_name"])
     if torch.distributed.is_initialized():
         train_config["total_timesteps"] //= torch.distributed.get_world_size()
-    trainer = PPOTrainer(train_config, vecenv, policy, logger)
+    trainer = PPOTrainer(train_config, vecenv, policy, logger, risk_critic, args["risk"])
 
     # relaunching a run name resumes its own trainer_state.pt unless resume_state_path or load_model_path is set
     resume_state_path = args["train"]["resume_state_path"]
@@ -1945,7 +1970,14 @@ def load_env(args, seed=None, pin_workers=False):
         vec_kwargs["pin_workers"] = pin_workers
         if args["train"]["rollout_dtype"] == "float16":
             vec_kwargs["observation_transport_dtype"] = "float16"
-    return opengigaflow.vector.make(Drive, env_kwargs=args["env"], **vec_kwargs)
+    risk = args["risk"]
+    env_kwargs = dict(
+        args["env"],
+        risk_costs_enabled=risk["enabled"],
+        risk_ttc_threshold_seconds=risk["ttc_threshold_seconds"],
+        exclude_hazard_rewards=risk["exclude_hazard_rewards"],
+    )
+    return opengigaflow.vector.make(Drive, env_kwargs=env_kwargs, **vec_kwargs)
 
 
 def load_policy(args, vecenv):

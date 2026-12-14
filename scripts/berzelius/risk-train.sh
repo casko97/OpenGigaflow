@@ -1,0 +1,90 @@
+#!/bin/bash
+#SBATCH --job-name ogf_risk_train
+#SBATCH --nodes 1
+#SBATCH --gpus 4
+#SBATCH --constraint thin
+#SBATCH --time 12:00:00
+#SBATCH --output experiments/logs/risk_train_%j.out
+#SBATCH --error experiments/logs/risk_train_%j.err
+# One risk-plan training run (steps 2 and 3), one torchrun rank per GPU, then the selfplay_fast eval of its final model.
+# Default allocation: 4 thin GPUs x 12 h = 48 GPU-h at most; change it on the sbatch line (--gpus, --time).
+# Submit from the checkout root, once experiments/logs exists:
+#   ARM=critic_only SEED=1 sbatch -A berzelius-2026-211 scripts/berzelius/risk-train.sh [hydra overrides...]
+# Submitting the same RUN_NAME again resumes the run from its trainer_state.pt (e.g. after the wall time ran out).
+# Settings, from the environment:
+#   ARM (required)       baseline     risk off: the PPO reference
+#                        critic_only  risk critic trained alongside, lambda off: the policy is unchanged (step 2)
+#                        fixed        lambda against risk.lagrangian.cost_limit=COST_LIMIT (step 3)
+#                        ewaf         lambda against the EWAF threshold, starting at COST_LIMIT (step 3)
+#   CRITIC_TYPE (state_value)  state_value | action_value
+#   COST_LIMIT           required by fixed and ewaf: pick it from step 2's losses/risk_estimate
+#   EXCLUDE_HAZARD_REWARDS (0)  1: collision/offroad penalties reach the actor only as risk (fixed and ewaf only)
+#   SEED (1)             train.seed and vec.seed
+#   TOTAL_TIMESTEPS (2000000000)  agent steps over all ranks; equal across arms so the runs compare
+#   RUN_NAME             default risk_<arm>[_<critic>][_nohazard]_s<seed>
+#   MAX_MINIBATCH (65536)  accumulation microbatch for 40 GB GPUs; 131072 on fat nodes
+#   CHECKPOINT_INTERVAL (5)  epochs between trainer_state.pt saves, what a resubmission resumes from
+#   EVAL (1)             0: skip the selfplay_fast eval after training
+#   WANDB (0)            1: log to wandb as well as tensorboard
+set -eo pipefail
+ARM=${ARM:-}
+CRITIC_TYPE=${CRITIC_TYPE:-state_value}
+COST_LIMIT=${COST_LIMIT:-}
+EXCLUDE_HAZARD_REWARDS=${EXCLUDE_HAZARD_REWARDS:-0}
+SEED=${SEED:-1}
+TOTAL_TIMESTEPS=${TOTAL_TIMESTEPS:-2000000000}
+MAX_MINIBATCH=${MAX_MINIBATCH:-65536}
+CHECKPOINT_INTERVAL=${CHECKPOINT_INTERVAL:-5}
+EVAL=${EVAL:-1}
+WANDB=${WANDB:-0}
+
+risk_overrides=()
+run_suffix=""
+case "$ARM" in
+    baseline) risk_overrides=(risk.enabled=false) ;;
+    critic_only) risk_overrides=(risk.enabled=true "risk.critic_type=$CRITIC_TYPE") ;;
+    fixed | ewaf)
+        [ -n "$COST_LIMIT" ] || { echo "ARM=$ARM needs COST_LIMIT (from step 2's losses/risk_estimate)" >&2; exit 2; }
+        risk_overrides=(risk.enabled=true "risk.critic_type=$CRITIC_TYPE" risk.lagrangian.enabled=true
+            "risk.lagrangian.threshold_mode=$ARM" "risk.lagrangian.cost_limit=$COST_LIMIT")
+        ;;
+    *) echo "ARM must be baseline, critic_only, fixed or ewaf (got '$ARM')" >&2; exit 2 ;;
+esac
+[ "$ARM" = baseline ] || run_suffix="_${CRITIC_TYPE}"
+if [ "$EXCLUDE_HAZARD_REWARDS" = 1 ]; then
+    case "$ARM" in fixed | ewaf) ;; *) echo "EXCLUDE_HAZARD_REWARDS=1 needs ARM=fixed or ewaf" >&2; exit 2 ;; esac
+    risk_overrides+=(risk.exclude_hazard_rewards=true)
+    run_suffix="${run_suffix}_nohazard"
+fi
+RUN_NAME=${RUN_NAME:-risk_${ARM}${run_suffix}_s${SEED}}
+
+source scripts/berzelius/job_env.sh || exit 1
+set -u
+RUN_DIR=$PD/experiments/$RUN_NAME
+echo "START TIME: $(date)  run $RUN_NAME -> $RUN_DIR  ranks $GPU_COUNT  risk: ${risk_overrides[*]}"
+start_gpu_monitor "$RUN_DIR"
+start=$(date +%s)
+
+torchrun --standalone --nnodes=1 --nproc-per-node="$GPU_COUNT" --max_restarts=0 \
+    -m opengigaflow.rl train \
+    train.data_dir="$RUN_DIR" \
+    run_name="$RUN_NAME" \
+    tb=true \
+    wandb="$([ "$WANDB" = 1 ] && echo true || echo false)" \
+    train.seed="$SEED" \
+    vec.seed="$SEED" \
+    train.total_timesteps="$TOTAL_TIMESTEPS" \
+    train.max_minibatch_size="$MAX_MINIBATCH" \
+    train.checkpoint_interval="$CHECKPOINT_INTERVAL" \
+    "${risk_overrides[@]}" \
+    "$@"
+echo "training ended after $(($(date +%s) - start)) s"
+
+if [ "$EVAL" = 1 ] && [ -f "$RUN_DIR/final_model.pt" ]; then
+    echo "== selfplay_fast eval of $RUN_DIR/final_model.pt"
+    python -m opengigaflow.rl eval selfplay_fast \
+        load_model_path="$RUN_DIR/final_model.pt" \
+        vec.num_envs="$SLURM_CPUS_PER_TASK" \
+        eval.output_name="$RUN_NAME"
+fi
+echo "END TIME: $(date)"

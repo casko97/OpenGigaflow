@@ -79,7 +79,7 @@ def test_transient_costs_are_scaled_to_a_discounted_fraction():
     assert math.isclose(scales[binding.RISK_TRANSIENT_IDX].item(), 1.0 - math.exp(-0.1), rel_tol=1e-5)
 
 
-def test_history_windows_cross_the_segment_start_and_reset_at_episode_ends():
+def test_history_keeps_the_latest_observations_and_resets_at_episode_ends():
     agent_count, prior_steps = 2, 2
     history = risk_learning.RiskHistory(agent_count, prior_steps, (1,), torch.float32, 3, "cpu")
     all_agents = slice(0, agent_count)
@@ -89,11 +89,3 @@ def test_history_windows_cross_the_segment_start_and_reset_at_episode_ends():
         history.push(all_agents, observations, torch.zeros(agent_count, 3), episode_ended)
     torch.testing.assert_close(history.observations[:, :, 0], torch.tensor([[2.0, 3.0], [2.0, 3.0]]))
     assert history.lengths.tolist() == [2, 1]
-
-    horizon = 3
-    rollout = torch.tensor([[[10.0], [11.0], [12.0]]])
-    prefix = history.observations[:1]
-    windows = risk_learning.gather_observation_windows(rollout, prefix, torch.tensor([0, 1, 2]), horizon)
-    torch.testing.assert_close(
-        windows[:, :, 0], torch.tensor([[2.0, 3.0, 10.0], [3.0, 10.0, 11.0], [10.0, 11.0, 12.0]])
-    )

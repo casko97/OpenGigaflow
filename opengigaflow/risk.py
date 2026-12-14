@@ -120,29 +120,13 @@ def distributed_standardize(values, masks):
 
 
 def trim_to_global_minimum(indices, generator):
-    """Equal row counts on every rank, so ranks take the same number of averaged critic steps."""
+    """Equal counts on every rank, so ranks take the same number of averaged critic steps."""
     if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
         return indices
     global_count = torch.tensor([indices.numel()], device=indices.device)
     torch.distributed.all_reduce(global_count, op=torch.distributed.ReduceOp.MIN)
     keep = torch.randperm(indices.numel(), generator=generator)[: global_count.item()]
     return indices[keep.to(indices.device)]
-
-
-def gather_observation_windows(observations, history_prefix, flat_indices, horizon):
-    """[N, history_steps, obs] windows, oldest first: earlier rollout rows, then the segment's pre-rollout prefix."""
-    prior_steps = history_prefix.shape[1]
-    segment_indices = flat_indices // horizon
-    time_indices = flat_indices % horizon
-    window_steps = []
-    for steps_back in range(prior_steps, 0, -1):
-        source_times = time_indices - steps_back
-        rollout_steps = observations[segment_indices, source_times.clamp(min=0)]
-        prefix_steps = history_prefix[segment_indices, (source_times + prior_steps).clamp(max=prior_steps - 1)]
-        in_rollout = (source_times >= 0).view(-1, *([1] * (observations.dim() - 2)))
-        window_steps.append(torch.where(in_rollout, rollout_steps, prefix_steps))
-    window_steps.append(observations[segment_indices, time_indices])
-    return torch.stack(window_steps, dim=1)
 
 
 class RiskHistory:
@@ -306,8 +290,8 @@ class RiskLearner:
         self.update_epochs = risk_config["update_epochs"]
         self.use_value_bootstrapping = train_config["use_value_bootstrapping"]
         self.max_grad_norm = train_config["max_grad_norm"]
-        # each window runs the backbone history_steps times, so a window minibatch costs one PPO minibatch
-        self.minibatch_windows = max(1, minibatch_size // critic.history_steps)
+        # as many windows per step as when each window ran the backbone history_steps times within a PPO minibatch
+        self.minibatch_segments = max(1, minibatch_size // (critic.history_steps * horizon))
         prior_steps = critic.history_steps - 1
         self.history = RiskHistory(
             agent_count, prior_steps, observation_shape, observation_dtype, critic.embedding_size, device
@@ -389,29 +373,28 @@ class RiskLearner:
 
     def _fit_critic(self, observations, actions, returns, masks):
         component_count = returns.shape[2]
-        flat_returns = returns.reshape(-1, component_count)
-        flat_actions = actions.reshape(-1)
-        flat_lengths = self.history_lengths.reshape(-1)
-        valid_indices = trim_to_global_minimum(
-            torch.nonzero(masks.reshape(-1), as_tuple=False).flatten(), self.generator
+        valid_segments = trim_to_global_minimum(
+            torch.nonzero(masks.any(dim=1), as_tuple=False).flatten(), self.generator
         )
-        valid_count = valid_indices.numel()
+        segment_count = valid_segments.numel()
         update_count = 0
-        loss_sum = torch.zeros((), device=flat_returns.device)
-        residual_square_sum = torch.zeros(component_count, device=flat_returns.device)
+        loss_sum = torch.zeros((), device=returns.device)
+        residual_square_sum = torch.zeros(component_count, device=returns.device)
         for _ in range(self.update_epochs):
-            permutation = torch.randperm(valid_count, generator=self.generator).to(valid_indices.device)
-            shuffled_indices = valid_indices[permutation]
-            for start in range(0, valid_count, self.minibatch_windows):
-                minibatch_indices = shuffled_indices[start : start + self.minibatch_windows]
-                observation_windows = gather_observation_windows(
-                    observations, self.history_prefix, minibatch_indices, self.horizon
+            permutation = torch.randperm(segment_count, generator=self.generator).to(valid_segments.device)
+            shuffled_segments = valid_segments[permutation]
+            for start in range(0, segment_count, self.minibatch_segments):
+                minibatch_segments = shuffled_segments[start : start + self.minibatch_segments]
+                observation_sequences = torch.cat(
+                    [self.history_prefix[minibatch_segments], observations[minibatch_segments]], dim=1
                 )
                 with self.amp_context:
-                    cost_logits = self.critic(observation_windows.float(), flat_lengths[minibatch_indices])
-                fit_logits = drive_torch.taken_cost_logits(cost_logits.float(), flat_actions[minibatch_indices])
-                minibatch_returns = flat_returns[minibatch_indices]
-                loss = F.binary_cross_entropy_with_logits(fit_logits, minibatch_returns)
+                    cost_logits = self.critic(observation_sequences.float(), self.history_lengths[minibatch_segments])
+                fit_logits = drive_torch.taken_cost_logits(cost_logits.float(), actions[minibatch_segments].reshape(-1))
+                minibatch_returns = returns[minibatch_segments].reshape(-1, component_count)
+                minibatch_masks = masks[minibatch_segments].reshape(-1, 1).float()
+                row_losses = F.binary_cross_entropy_with_logits(fit_logits, minibatch_returns, reduction="none")
+                loss = (row_losses * minibatch_masks).sum() / (minibatch_masks.sum() * component_count)
                 self.optimizer.zero_grad()
                 loss.backward()
                 self._average_gradients_across_ranks()
@@ -419,14 +402,16 @@ class RiskLearner:
                 self.optimizer.step()
                 update_count += 1
                 loss_sum += loss.detach()
-                residual_square_sum += (minibatch_returns - torch.sigmoid(fit_logits.detach())).square().sum(dim=0)
+                residuals = minibatch_returns - torch.sigmoid(fit_logits.detach())
+                residual_square_sum += (residuals.square() * minibatch_masks).sum(dim=0)
 
         stats = {"risk_critic_updates": update_count}
         if update_count == 0:
             return stats
         stats["risk_critic_loss"] = loss_sum.item() / update_count
-        return_variances = flat_returns[valid_indices].var(dim=0, unbiased=False)
-        mean_square_residuals = residual_square_sum / (valid_count * self.update_epochs)
+        fitted_returns = returns[valid_segments][masks[valid_segments]]
+        return_variances = fitted_returns.var(dim=0, unbiased=False)
+        mean_square_residuals = residual_square_sum / (fitted_returns.shape[0] * self.update_epochs)
         for component_idx, component_name in RISK_COMPONENT_NAMES.items():
             return_variance = return_variances[component_idx].item()
             explained_variance = float("nan")

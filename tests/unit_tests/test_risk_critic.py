@@ -71,3 +71,17 @@ def test_horizons_and_weights_follow_the_component_indices():
     critic, _ = build_critic("state_value")
     assert critic.component_horizon_seconds[binding.RISK_LATENT_IDX].item() == 3.0
     assert critic.component_horizon_seconds[binding.RISK_TRANSIENT_IDX].item() == 1.0
+
+
+def test_segment_sequences_match_one_window_per_row():
+    critic, observation_size = build_critic("action_value")
+    segment_count, rollout_steps = 2, 5
+    generator = torch.Generator().manual_seed(3)
+    sequences = torch.rand(segment_count, HISTORY_STEPS - 1 + rollout_steps, observation_size, generator=generator)
+    lengths = torch.randint(0, HISTORY_STEPS, (segment_count, rollout_steps), generator=generator)
+    segment_logits = critic(sequences, lengths)
+    for segment_idx in range(segment_count):
+        for step_idx in range(rollout_steps):
+            window = sequences[segment_idx : segment_idx + 1, step_idx : step_idx + HISTORY_STEPS]
+            window_logits = critic(window, lengths[segment_idx : segment_idx + 1, step_idx : step_idx + 1])
+            torch.testing.assert_close(segment_logits[segment_idx * rollout_steps + step_idx], window_logits[0])

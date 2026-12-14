@@ -501,10 +501,15 @@ class RiskCritic(nn.Module):
             cost_logits = self.risk_head(temporal_hidden)
         return cost_logits.view(-1, RISK_COMPONENT_COUNT, self.action_column_count)
 
-    def forward(self, observation_windows, history_lengths):
-        window_count, history_steps = observation_windows.shape[:2]
-        embeddings = self.embed(observation_windows.reshape(window_count * history_steps, -1))
-        return self.risk_logits(embeddings.view(window_count, history_steps, -1), history_lengths)
+    def forward(self, observation_sequences, history_lengths):
+        """Cost logits [segments * steps, ...] from [segments, history_steps - 1 + steps, obs] sequences, one embed per row."""
+        segment_count, sequence_steps = observation_sequences.shape[:2]
+        embeddings = self.embed(observation_sequences.reshape(segment_count * sequence_steps, -1))
+        embeddings = embeddings.reshape(segment_count, sequence_steps, -1)
+        # unfold appends the window axis: [segments, steps, E, history_steps]
+        embedding_windows = embeddings.unfold(1, self.history_steps, 1).transpose(2, 3)
+        embedding_windows = embedding_windows.reshape(-1, self.history_steps, embeddings.shape[2])
+        return self.risk_logits(embedding_windows, history_lengths.reshape(-1))
 
 
 def risk_component_values(cost_logits, action_logits):

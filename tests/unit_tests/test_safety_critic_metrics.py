@@ -253,3 +253,25 @@ def test_fixed_threshold_evaluation_does_not_re_rank_trace_scores():
     assert report["threshold"] == 0.5
     assert report["alert_rate"] == 0.5
     assert report["current_active_hazard"]["alert_recall"] == 1.0
+
+
+def test_analyze_trace_excludes_held_truncated_rows_from_alert_ranking():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.1, 0.9, 100.0, 100.0]),
+            "safety_cost": np.zeros(4),
+            "active_hazard": np.array([0.0, 1.0, 0.0, 0.0]),
+            "agent_id": np.zeros(4, dtype=np.int32),
+            "step_index": np.arange(4),
+            "terminal": np.array([False, False, False, False]),
+            "truncation": np.array([False, False, True, True]),
+            "ttc_seconds": np.full(4, 4.0),
+            "clearance_meters": np.ones(4),
+            "close_conflict": np.zeros(4),
+        },
+        dt_seconds=1.0,
+        alert_rate=0.5,
+    )
+
+    assert report["transition_count"] == 2
+    assert report["active_hazard"]["current_alert_coverage"]["alert_recall"] == 1.0

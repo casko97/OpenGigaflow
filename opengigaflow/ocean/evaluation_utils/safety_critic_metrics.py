@@ -167,6 +167,29 @@ def reconstruct_scenario_ids(agent_ids, step_indices, scenario_length_steps, age
     return scenario_ids
 
 
+def _exclude_truncated_trace_rows(trace):
+    """Drop held post-episode rows while retaining discontinuities as episode boundaries."""
+    truncations = np.asarray(trace["truncation"], dtype=np.bool_)
+    valid_rows = ~truncations
+    if not valid_rows.any():
+        raise ValueError("trace contains no non-truncated transitions")
+
+    trace_keys = trace.files if hasattr(trace, "files") else trace.keys()
+    filtered_trace = {key: np.asarray(trace[key])[valid_rows] for key in trace_keys}
+    filtered_truncations = np.zeros(len(filtered_trace["prediction"]), dtype=np.bool_)
+    agent_ids = filtered_trace["agent_id"]
+    step_indices = filtered_trace["step_index"]
+    for agent_id in np.unique(agent_ids):
+        agent_rows = np.flatnonzero(agent_ids == agent_id)
+        agent_rows = agent_rows[np.argsort(step_indices[agent_rows], kind="stable")]
+        following_rows = agent_rows[1:]
+        previous_rows = agent_rows[:-1]
+        discontinuities = step_indices[following_rows] != step_indices[previous_rows] + 1
+        filtered_truncations[previous_rows[discontinuities]] = True
+    filtered_trace["truncation"] = filtered_truncations
+    return filtered_trace
+
+
 def evaluate_active_hazard_threshold(trace, dt_seconds, threshold, horizon_seconds=1.5):
     """Evaluate one fixed, causal critic threshold on an independent trace."""
     if dt_seconds <= 0.0:
@@ -179,6 +202,7 @@ def evaluate_active_hazard_threshold(trace, dt_seconds, threshold, horizon_secon
     missing_keys = [key for key in required_keys if key not in trace]
     if missing_keys:
         raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
+    trace = _exclude_truncated_trace_rows(trace)
 
     predictions = np.asarray(trace["prediction"], dtype=np.float64)
     if not np.isfinite(predictions).all():
@@ -226,6 +250,7 @@ def calibrate_active_hazard_threshold(
     missing_keys = [key for key in required_keys if key not in trace]
     if missing_keys:
         raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
+    trace = _exclude_truncated_trace_rows(trace)
 
     predictions = np.asarray(trace["prediction"], dtype=np.float64)
     if not np.isfinite(predictions).all():
@@ -382,34 +407,57 @@ def calibration_bins(predictions, realized):
 
 
 def analyze_trace(
-    trace,
-    warning_horizons_seconds=DEFAULT_WARNING_HORIZONS_SECONDS,
-    alert_rates=DEFAULT_ALERT_RATES,
-    bootstrap_count=DEFAULT_BOOTSTRAP_COUNT,
-    bootstrap_seed=DEFAULT_BOOTSTRAP_SEED,
+    trace, dt_seconds, horizon_seconds=1.5, alert_rate=0.05, warning_horizons_seconds=(0.5, 1.0, 1.5, 3.0, 5.0)
 ):
-    rows = TraceRows(trace)
-    columns = rows.columns
-    decision_indices = np.flatnonzero(rows.decision_rows)
-    scores = {
-        "safety_value": columns["safety_value"].astype(np.float64),
-        "negative_task_value": -columns["task_value"].astype(np.float64),
-        "negative_ttc_seconds": -columns["ttc_seconds"].astype(np.float64),
-        "negative_clearance_meters": -columns["clearance_meters"].astype(np.float64),
-    }
-    events = {
-        "collision": rows.decision_rows & (columns["collision"] > 0.0),
-        "offroad": rows.decision_rows & (columns["offroad"] > 0.0),
-        "close_conflict_entry": rows.decision_rows & (columns["close_conflict"] > 0.0),
-        "any_cost": rows.decision_rows & (columns["safety_cost"] > 0.0),
-    }
-    rule_alerts = rows.decision_rows & ttc_dtc_hazard_entry_alerts(
-        columns["ttc_seconds"],
-        columns["clearance_meters"],
-        columns["agent_id"],
-        columns["step_index"],
-        columns["terminal"],
-        columns["truncation"],
+    if dt_seconds <= 0.0:
+        raise ValueError("dt_seconds must be positive")
+    if horizon_seconds <= 0.0:
+        raise ValueError("horizon_seconds must be positive")
+    required_keys = (
+        "prediction",
+        "safety_cost",
+        "agent_id",
+        "step_index",
+        "terminal",
+        "truncation",
+        "ttc_seconds",
+        "clearance_meters",
+        "close_conflict",
+    )
+    missing_keys = [key for key in required_keys if key not in trace]
+    if missing_keys:
+        raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
+    trace = _exclude_truncated_trace_rows(trace)
+
+    predictions = np.asarray(trace["prediction"], dtype=np.float64)
+    if not np.isfinite(predictions).all():
+        raise ValueError("trace predictions must be finite")
+    horizon_steps = math.ceil(horizon_seconds / dt_seconds)
+    labels = future_safety_labels(
+        np.asarray(trace["safety_cost"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        horizon_steps,
+    )
+    alert_mask, _ = fixed_alert_mask(predictions, alert_rate)
+    event_metrics = event_warning_metrics(
+        np.asarray(trace["safety_cost"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
+        alert_mask,
+        horizon_steps,
+    )
+    rule_alert_mask = ttc_dtc_hazard_entry_alerts(
+        np.asarray(trace["ttc_seconds"]),
+        np.asarray(trace["clearance_meters"]),
+        np.asarray(trace["agent_id"]),
+        np.asarray(trace["step_index"]),
+        np.asarray(trace["terminal"]),
+        np.asarray(trace["truncation"]),
     )
     rankings = {score_name: ScoreRanking(score[decision_indices]) for score_name, score in scores.items()}
     rule_alert_rate = float(rule_alerts[decision_indices].mean())

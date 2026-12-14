@@ -58,6 +58,38 @@ def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
     assert report["ttc_dtc_rule"]["alert_recall"] == 1.0
 
 
+def test_analyze_trace_reports_action_q_policy_choice_diagnostics():
+    report = analyze_trace(
+        {
+            "prediction": np.array([0.2, 0.4, 0.3]),
+            "safety_cost": np.zeros(3),
+            "agent_id": np.zeros(3, dtype=np.int32),
+            "step_index": np.arange(3),
+            "terminal": np.array([False, False, True]),
+            "truncation": np.zeros(3, dtype=bool),
+            "ttc_seconds": np.full(3, 4.0),
+            "clearance_meters": np.full(3, 4.0),
+            "close_conflict": np.zeros(3),
+            "action_q_available": np.array([True, True, True]),
+            "policy_action": np.array([2, 1, 0]),
+            "lowest_risk_action": np.array([2, 0, 0]),
+            "policy_action_risk_rank": np.array([1, 3, 2]),
+            "policy_action_excess_risk": np.array([0.0, 0.4, 0.0]),
+        },
+        dt_seconds=1.0,
+    )
+
+    assert report["action_q"] == {
+        "available": True,
+        "transition_count": 3,
+        "policy_selects_lowest_risk_fraction": pytest.approx(2 / 3),
+        "mean_policy_action_risk_rank": pytest.approx(2.0),
+        "median_policy_action_risk_rank": 2.0,
+        "mean_policy_action_excess_risk": pytest.approx(2 / 15),
+        "median_policy_action_excess_risk": 0.0,
+    }
+
+
 def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics():
     report = analyze_trace(
         {

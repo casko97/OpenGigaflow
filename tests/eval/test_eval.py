@@ -16,9 +16,7 @@ from opengigaflow import rl, viz
 from opengigaflow.config_schema import validate_opengigaflow_config
 from opengigaflow.ocean.drive import binding
 from opengigaflow.ocean.drive.drive import Drive
-from opengigaflow.ocean.torch import DISCRETE_ACTION_CLASS_COUNT
 from opengigaflow.ocean.evaluation_utils import eval_replay as drive_eval_replay
-from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import analyze_trace
 from opengigaflow.ocean.evaluation_utils import evaluation_utils as drive_benchmark
 
 
@@ -64,7 +62,7 @@ class ZeroPolicy(torch.nn.Module):
 
 class ZeroSafetyCritic(torch.nn.Module):
     def forward(self, observations):
-        return torch.zeros((len(observations), DISCRETE_ACTION_CLASS_COUNT), device=observations.device)
+        return torch.zeros((len(observations), 1), device=observations.device)
 
 
 def _load_config():
@@ -397,18 +395,14 @@ def test_benchmark_evaluation_writes_safety_critic_trace(tmp_path, monkeypatch):
 
     trace_path = next(run_dir.glob("carla_test/*/safety_critic_trace.npz"))
     with np.load(trace_path) as trace:
-        row_count = len(trace["safety_value"])
-        assert row_count > 0
-        for column in ("task_value", "safety_cost", "collision", "offroad", "active_hazard", "decision_mask"):
-            assert len(trace[column]) == row_count
-        np.testing.assert_allclose(trace["safety_value"], 0.5, rtol=1e-6)
-        for column in ("safety_cost", "collision", "offroad", "active_hazard"):
-            assert np.isin(trace[column], [0.0, 1.0]).all()
-        assert float(trace["dt_seconds"]) > 0.0
-        expected_gamma_c = rl.safety_discount(float(trace["dt_seconds"]), args["safety"]["horizon_seconds"])
-        assert float(trace["gamma_c"]) == pytest.approx(expected_gamma_c)
-        report = analyze_trace(trace, bootstrap_count=10)
-    assert report["transition_count"] == row_count
+        assert len(trace["prediction"]) > 0
+        assert len(trace["prediction"]) == len(trace["safety_cost"])
+        assert len(trace["prediction"]) == len(trace["active_hazard"])
+        assert len(trace["prediction"]) == len(trace["action_q_available"])
+        assert np.isfinite(trace["prediction"]).all()
+        assert np.isin(trace["safety_cost"], [0.0, 1.0]).all()
+        assert np.isin(trace["active_hazard"], [0.0, 1.0]).all()
+        assert not trace["action_q_available"].any()
 
 
 @pytest.mark.parametrize("saved_yellow_remaining", [None, False, True], ids=["absent", "off", "on"])

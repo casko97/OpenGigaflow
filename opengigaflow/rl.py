@@ -1896,6 +1896,11 @@ class SafetyCriticTrace:
         self.clearance_meters = []
         self.close_conflicts = []
         self.active_hazards = []
+        self.action_q_available = []
+        self.policy_actions = []
+        self.lowest_risk_actions = []
+        self.policy_action_ranks = []
+        self.policy_action_excess_costs = []
 
     def append(
         self,
@@ -1909,6 +1914,11 @@ class SafetyCriticTrace:
         clearance_meters,
         close_conflicts,
         active_hazards,
+        action_q_available,
+        policy_actions,
+        lowest_risk_actions,
+        policy_action_ranks,
+        policy_action_excess_costs,
     ):
         self.predictions.append(predictions.astype(np.float32, copy=True))
         self.costs.append(costs.astype(np.float32, copy=True))
@@ -1920,6 +1930,11 @@ class SafetyCriticTrace:
         self.clearance_meters.append(clearance_meters.astype(np.float32, copy=True))
         self.close_conflicts.append(close_conflicts.astype(np.float32, copy=True))
         self.active_hazards.append(active_hazards.astype(np.float32, copy=True))
+        self.action_q_available.append(action_q_available.astype(np.bool_, copy=True))
+        self.policy_actions.append(policy_actions.astype(np.int32, copy=True))
+        self.lowest_risk_actions.append(lowest_risk_actions.astype(np.int32, copy=True))
+        self.policy_action_ranks.append(policy_action_ranks.astype(np.int32, copy=True))
+        self.policy_action_excess_costs.append(policy_action_excess_costs.astype(np.float32, copy=True))
 
     def save(self, path):
         np.savez_compressed(
@@ -1934,6 +1949,11 @@ class SafetyCriticTrace:
             clearance_meters=np.concatenate(self.clearance_meters),
             close_conflict=np.concatenate(self.close_conflicts),
             active_hazard=np.concatenate(self.active_hazards),
+            action_q_available=np.concatenate(self.action_q_available),
+            policy_action=np.concatenate(self.policy_actions),
+            lowest_risk_action=np.concatenate(self.lowest_risk_actions),
+            policy_action_risk_rank=np.concatenate(self.policy_action_ranks),
+            policy_action_excess_risk=np.concatenate(self.policy_action_excess_costs),
         )
 
 
@@ -2065,9 +2085,24 @@ def _run_eval_rollout(
                     env_continuous=True,
                     policy=uncompiled_policy,
                 )
-                safety_prediction = (
-                    safety_action_values(safety_critic(policy_obs_tensor), action) if safety_critic is not None else None
-                )
+                if safety_critic is not None:
+                    action_costs = safety_critic(policy_obs_tensor)
+                    safety_prediction = safety_action_values(action_costs, action)
+                    if action_costs.shape[1] == 1:
+                        batch_size = action_costs.shape[0]
+                        action_q_available = torch.zeros(batch_size, device=action_costs.device, dtype=torch.bool)
+                        policy_action_indices = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
+                        lowest_risk_action = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
+                        policy_action_risk_rank = torch.full((batch_size,), -1, device=action_costs.device, dtype=torch.long)
+                        policy_action_excess_risk = torch.full_like(safety_prediction, float("nan"))
+                    else:
+                        policy_action_indices = action
+                        lowest_risk_action = action_costs.argmin(dim=1)
+                        policy_action_risk_rank = (action_costs < safety_prediction.unsqueeze(1)).sum(dim=1) + 1
+                        policy_action_excess_risk = safety_prediction - action_costs.min(dim=1).values
+                        action_q_available = torch.ones_like(action, dtype=torch.bool)
+                else:
+                    safety_prediction = None
                 if discrete_policy:
                     # replay logs record the discrete class; the env steps on its continuous counterpart
                     raw_action = action[:agents_per_batch].cpu().numpy()
@@ -2083,7 +2118,7 @@ def _run_eval_rollout(
                 replay_capture.capture_frame(
                     obs,
                     policy_obs_tensor,
-                    raw_action,
+                    policy_action_indices[:agents_per_batch].cpu().numpy(),
                     action,
                     logits,
                     value,
@@ -2105,6 +2140,11 @@ def _run_eval_rollout(
                     clearance_meters,
                     vecenv.safety_close_conflicts,
                     vecenv.safety_active_hazards,
+                    action_q_available[:agents_per_batch].cpu().numpy(),
+                    raw_action,
+                    lowest_risk_action[:agents_per_batch].cpu().numpy(),
+                    policy_action_risk_rank[:agents_per_batch].cpu().numpy(),
+                    policy_action_excess_risk[:agents_per_batch].float().cpu().numpy(),
                 )
             for worker_info in infos:
                 worker_items = worker_info if isinstance(worker_info, list) else [worker_info]

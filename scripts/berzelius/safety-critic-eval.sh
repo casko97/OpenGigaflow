@@ -19,7 +19,8 @@
 # SCENARIO_LENGTH, or ALERT_RATE for a larger diagnostic run. Set
 # CALIBRATION_SCENARIOS to fit a checkpoint-specific threshold on the first
 # scenes and test it on the remainder. Set RISK_THRESHOLD only to apply a
-# previously calibrated threshold to an independent held-out trace.
+# previously calibrated threshold to an independent held-out trace. Set
+# ACTION_SELECTION=sample to evaluate the stochastic policy the critic trained on.
 set -eo pipefail
 
 cd "${SLURM_SUBMIT_DIR}"
@@ -39,6 +40,7 @@ scenario_length=${SCENARIO_LENGTH:-500}
 eval_agents=${EVAL_AGENTS:-64}
 eval_workers=${EVAL_WORKERS:-2}
 render_scenarios=${RENDER_SCENARIOS:-false}
+action_selection=${ACTION_SELECTION:-mean}
 eval_dt=${DT_SECONDS:-null}
 alert_rate=${ALERT_RATE:-0.05}
 risk_threshold=${RISK_THRESHOLD:-}
@@ -55,6 +57,7 @@ trace_path="${run_dir}/${output_dir_name}/${benchmark}/${output_subdir}/safety_c
 [[ "$eval_agents" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_AGENTS must be a positive integer" >&2; exit 2; }
 [[ "$eval_workers" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_WORKERS must be a positive integer" >&2; exit 2; }
 [[ "$render_scenarios" == "true" || "$render_scenarios" == "false" ]] || { echo "RENDER_SCENARIOS must be true or false" >&2; exit 2; }
+[[ "$action_selection" =~ ^(sample|mode|mean)$ ]] || { echo "ACTION_SELECTION must be sample, mode, or mean" >&2; exit 2; }
 [[ "$eval_dt" == "null" || "$eval_dt" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || { echo "DT_SECONDS must be a positive decimal" >&2; exit 2; }
 [[ "$alert_rate" =~ ^(0?[.][0-9]+|1([.]0*)?)$ ]] || { echo "ALERT_RATE must be in (0, 1]" >&2; exit 2; }
 if [[ -n "$risk_threshold" && ! "$risk_threshold" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
@@ -87,6 +90,7 @@ python -m opengigaflow.rl eval "$benchmark" \
     "eval.num_agents=${eval_agents}" \
     "vec.num_envs=${eval_workers}" \
     "eval.dt=${eval_dt}" \
+    "eval.action_selection=${action_selection}" \
     "env.scenario_length=${scenario_length}" \
     "eval.output_dir_name=${output_dir_name}" \
     "eval.output_subdir=${output_subdir}" \

@@ -24,6 +24,10 @@
 # Self-play example:
 #   RUN_DIR=experiments/safety_q_critic_pilot_<job> sbatch scripts/berzelius/safety-q-critic-eval.sh
 #
+# Sampled-action example (collisions occur; matches the training policy):
+#   RUN_DIR=experiments/safety_q_critic_pilot_<job> ACTION_SELECTION=sample \
+#     sbatch scripts/berzelius/safety-q-critic-eval.sh
+#
 # Held-out WOD example:
 #   RUN_DIR=experiments/safety_q_critic_pilot_<job> BENCHMARK=womd_multi \
 #     NUM_SCENARIOS=64 SCENARIO_LENGTH=91 EVAL_AGENTS=128 DT_SECONDS=0.1 \

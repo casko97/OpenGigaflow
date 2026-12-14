@@ -263,8 +263,14 @@ risk:
   enabled: false
   # state_value: V_c(o_{t-H+1..t}); action_value: Q_c(o_{t-H+1..t}, a) per discrete action, V_c = E_pi[Q_c]
   critic_type: state_value
-  # Transient risk: a step whose TTC lies below this threshold
+  # Transient risk per step. binary: TTC below ttc_threshold_seconds. graded (Dual-SAC): below the threshold
+  # min(exp(1 / TTC), 10); a linear ramp 0 -> 1 between ttc_warning_seconds and the threshold; plus
+  # 10 * (1 - d / proximity_distance_m)^4 inside proximity_distance_m; the sum capped at 10 and divided by 10
+  transient_cost: graded
   ttc_threshold_seconds: 1.5
+  # TTC above this costs nothing; equal to ttc_threshold_seconds keeps only the critical zone
+  ttc_warning_seconds: 3.0
+  proximity_distance_m: 4.0
   # Leave the collision and offroad penalties out of the reward; they then reach the actor only as risk
   exclude_hazard_rewards: false
   # Per-component cost discount gamma_c = exp(-env.dt / horizon_seconds)
@@ -285,15 +291,22 @@ risk:
     enabled: false
     lambda_initial: 1.0
     lambda_learning_rate: 0.03
-    # fixed: cost_limit; ewaf: (1 - ewaf_tightening) * EWMA forecast of the rollout's mean risk, starting at cost_limit
+    # fixed: cost_limit. ewma: (1 - ewma_tightening) * EWMA forecast of the rollout's mean risk, from cost_limit.
+    # ewaf (Dual-SAC): from cost_limit, moves by u * (change in mean risk); the adapt weight u decays by
+    # exp(-scale * (tanh(lambda) / 2 + 1/2)) per update against the keep weight's exp(-scale * collision rate), so the
+    # threshold locks in once collisions are rare
     threshold_mode: fixed
     # In risk-estimate units: the mean combined risk target over the rollout's decisions
     cost_limit: 0.005
-    ewaf_alpha: 0.05
-    # The forecast moves at ewaf_catchup_alpha while the measured risk is off it by more than ewaf_catchup_band (relative)
-    ewaf_catchup_alpha: 0.5
-    ewaf_catchup_band: 0.5
-    ewaf_tightening: 0.1
+    ewma_alpha: 0.05
+    # The forecast moves at ewma_catchup_alpha while the measured risk is off it by more than ewma_catchup_band (relative)
+    ewma_catchup_alpha: 0.5
+    ewma_catchup_band: 0.5
+    ewma_tightening: 0.1
+    # Neither ewaf weight falls below this (normalized), so the threshold can always move a little
+    ewaf_weight_floor: 0.01
+    # Multiplies both decay exponents; below 1 slows the lock-in (Dual-SAC updates per episode, this per rollout)
+    ewaf_decay_scale: 1.0
     min_cost_limit: 0.001
 train:
   seed: 42

@@ -15,10 +15,12 @@
 #   ARM (required)       baseline     risk off: the PPO reference
 #                        critic_only  risk critic trained alongside, lambda off: the policy is unchanged (step 2)
 #                        fixed        lambda against risk.lagrangian.cost_limit=COST_LIMIT (step 3)
-#                        ewaf         lambda against the EWAF threshold, starting at COST_LIMIT (step 3)
+#                        ewma         lambda against a tightened moving average of the measured risk (step 3)
+#                        ewaf         lambda against Dual-SAC's expert-weighted threshold, which locks under a large
+#                                     lambda; both start at COST_LIMIT (step 3)
 #   CRITIC_TYPE (state_value)  state_value | action_value
-#   COST_LIMIT           required by fixed and ewaf: pick it from step 2's losses/risk_estimate
-#   EXCLUDE_HAZARD_REWARDS (0)  1: collision/offroad penalties reach the actor only as risk (fixed and ewaf only)
+#   COST_LIMIT           required by fixed, ewma and ewaf: pick it from step 2's losses/risk_estimate
+#   EXCLUDE_HAZARD_REWARDS (0)  1: collision/offroad penalties reach the actor only as risk (lambda arms only)
 #   SEED (1)             train.seed and vec.seed
 #   TOTAL_TIMESTEPS (2000000000)  agent steps over all ranks; equal across arms so the runs compare
 #   RUN_NAME             default risk_<arm>[_<critic>][_nohazard]_s<seed>
@@ -43,16 +45,16 @@ run_suffix=""
 case "$ARM" in
     baseline) risk_overrides=(risk.enabled=false) ;;
     critic_only) risk_overrides=(risk.enabled=true "risk.critic_type=$CRITIC_TYPE") ;;
-    fixed | ewaf)
+    fixed | ewma | ewaf)
         [ -n "$COST_LIMIT" ] || { echo "ARM=$ARM needs COST_LIMIT (from step 2's losses/risk_estimate)" >&2; exit 2; }
         risk_overrides=(risk.enabled=true "risk.critic_type=$CRITIC_TYPE" risk.lagrangian.enabled=true
             "risk.lagrangian.threshold_mode=$ARM" "risk.lagrangian.cost_limit=$COST_LIMIT")
         ;;
-    *) echo "ARM must be baseline, critic_only, fixed or ewaf (got '$ARM')" >&2; exit 2 ;;
+    *) echo "ARM must be baseline, critic_only, fixed, ewma or ewaf (got '$ARM')" >&2; exit 2 ;;
 esac
 [ "$ARM" = baseline ] || run_suffix="_${CRITIC_TYPE}"
 if [ "$EXCLUDE_HAZARD_REWARDS" = 1 ]; then
-    case "$ARM" in fixed | ewaf) ;; *) echo "EXCLUDE_HAZARD_REWARDS=1 needs ARM=fixed or ewaf" >&2; exit 2 ;; esac
+    case "$ARM" in fixed | ewma | ewaf) ;; *) echo "EXCLUDE_HAZARD_REWARDS=1 needs ARM=fixed, ewma or ewaf" >&2; exit 2 ;; esac
     risk_overrides+=(risk.exclude_hazard_rewards=true)
     run_suffix="${run_suffix}_nohazard"
 fi

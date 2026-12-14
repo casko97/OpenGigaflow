@@ -52,7 +52,10 @@ class Drive(opengigaflow.VecEnv):
         traffic_light_behavior="ignore",
         disable_red_light_infractions=False,
         risk_costs_enabled=False,
+        risk_transient_cost="graded",
         risk_ttc_threshold_seconds=1.5,
+        risk_ttc_warning_seconds=3.0,
+        risk_proximity_distance_m=4.0,
         exclude_hazard_rewards=False,
         disable_stop_sign_infractions=False,
         traffic_light_green_min_s=3.0,
@@ -240,7 +243,13 @@ class Drive(opengigaflow.VecEnv):
         self.traffic_light_behavior = infraction_behavior_values[traffic_light_behavior]
         self.disable_red_light_infractions = bool(disable_red_light_infractions)
         self.risk_costs_enabled = bool(risk_costs_enabled)
+        self.risk_transient_mode = {
+            "binary": binding.RISK_TRANSIENT_BINARY,
+            "graded": binding.RISK_TRANSIENT_GRADED,
+        }[risk_transient_cost]
         self.risk_ttc_threshold_seconds = float(risk_ttc_threshold_seconds)
+        self.risk_ttc_warning_seconds = float(risk_ttc_warning_seconds)
+        self.risk_proximity_distance_m = float(risk_proximity_distance_m)
         self.exclude_hazard_rewards = bool(exclude_hazard_rewards)
         self.disable_stop_sign_infractions = bool(disable_stop_sign_infractions)
         self.traffic_light_green_min_s = float(traffic_light_green_min_s)
@@ -549,7 +558,10 @@ class Drive(opengigaflow.VecEnv):
             "traffic_light_behavior": self.traffic_light_behavior,
             "disable_red_light_infractions": self.disable_red_light_infractions,
             "risk_costs_enabled": self.risk_costs_enabled,
+            "risk_transient_mode": self.risk_transient_mode,
             "risk_ttc_threshold_seconds": self.risk_ttc_threshold_seconds,
+            "risk_ttc_warning_seconds": self.risk_ttc_warning_seconds,
+            "risk_proximity_distance_m": self.risk_proximity_distance_m,
             "exclude_hazard_rewards": self.exclude_hazard_rewards,
             "disable_stop_sign_infractions": self.disable_stop_sign_infractions,
             "traffic_light_green_min_s": self.traffic_light_green_min_s,

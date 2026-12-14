@@ -503,6 +503,27 @@ static int my_init(Drive *env, PyObject *kwargs) {
         PyErr_SetString(PyExc_ValueError, "risk_ttc_threshold_seconds must be a positive finite float");
         return -1;
     }
+    env->risk_transient_mode = (int) unpack(kwargs, "risk_transient_mode");
+    if (env->risk_transient_mode != RISK_TRANSIENT_BINARY && env->risk_transient_mode != RISK_TRANSIENT_GRADED) {
+        PyErr_Format(
+            PyExc_ValueError,
+            "risk_transient_mode must be %d or %d",
+            RISK_TRANSIENT_BINARY,
+            RISK_TRANSIENT_GRADED);
+        return -1;
+    }
+    env->risk_ttc_warning_seconds = (float) unpack(kwargs, "risk_ttc_warning_seconds");
+    if (!isfinite(env->risk_ttc_warning_seconds) || env->risk_ttc_warning_seconds < env->risk_ttc_threshold_seconds) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "risk_ttc_warning_seconds must be finite and at least risk_ttc_threshold_seconds");
+        return -1;
+    }
+    env->risk_proximity_distance_m = (float) unpack(kwargs, "risk_proximity_distance_m");
+    if (!(env->risk_proximity_distance_m > 0.0f) || !isfinite(env->risk_proximity_distance_m)) {
+        PyErr_SetString(PyExc_ValueError, "risk_proximity_distance_m must be a positive finite float");
+        return -1;
+    }
     env->exclude_hazard_rewards = (int) unpack(kwargs, "exclude_hazard_rewards");
     env->disable_stop_sign_infractions = (int) unpack(kwargs, "disable_stop_sign_infractions");
     env->traffic_light_green_min_s = (float) unpack(kwargs, "traffic_light_green_min_s");

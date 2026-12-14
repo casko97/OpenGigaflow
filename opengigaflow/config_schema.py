@@ -419,7 +419,13 @@ class RiskCriticType(Enum):
 
 class RiskThresholdMode(Enum):
     fixed = 0
-    ewaf = 1
+    ewma = 1
+    ewaf = 2
+
+
+class RiskTransientCost(Enum):
+    binary = 0
+    graded = 1
 
 
 @dataclass
@@ -429,10 +435,12 @@ class RiskLagrangianConfig:
     lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.03)
     threshold_mode: RiskThresholdMode = RiskThresholdMode.fixed
     cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.005)
-    ewaf_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.05)
-    ewaf_catchup_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
-    ewaf_catchup_band: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.5)
-    ewaf_tightening: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.1)
+    ewma_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.05)
+    ewma_catchup_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.5)
+    ewma_catchup_band: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.5)
+    ewma_tightening: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.1)
+    ewaf_weight_floor: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.01)
+    ewaf_decay_scale: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
     min_cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.001)
 
 
@@ -440,7 +448,10 @@ class RiskLagrangianConfig:
 class RiskConfig:
     enabled: bool = False
     critic_type: RiskCriticType = RiskCriticType.state_value
+    transient_cost: RiskTransientCost = RiskTransientCost.graded
     ttc_threshold_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.5)
+    ttc_warning_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 3.0)
+    proximity_distance_m: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 4.0)
     exclude_hazard_rewards: bool = False
     latent_horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 3.0)
     transient_horizon_seconds: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
@@ -678,8 +689,12 @@ def _validate_risk_config(config, context):
         _raise_config_error(context, "risk.latent_weight", "and risk.transient_weight must not both be 0")
     if lagrangian["min_cost_limit"] > lagrangian["cost_limit"]:
         _raise_config_error(context, "risk.lagrangian.min_cost_limit", "must not exceed risk.lagrangian.cost_limit")
-    if lagrangian["ewaf_catchup_alpha"] < lagrangian["ewaf_alpha"]:
-        _raise_config_error(context, "risk.lagrangian.ewaf_catchup_alpha", "must be at least ewaf_alpha")
+    if lagrangian["ewma_catchup_alpha"] < lagrangian["ewma_alpha"]:
+        _raise_config_error(context, "risk.lagrangian.ewma_catchup_alpha", "must be at least ewma_alpha")
+    if lagrangian["ewaf_weight_floor"] >= 0.5:
+        _raise_config_error(context, "risk.lagrangian.ewaf_weight_floor", "must be below 0.5")
+    if risk["ttc_warning_seconds"] < risk["ttc_threshold_seconds"]:
+        _raise_config_error(context, "risk.ttc_warning_seconds", "must be at least risk.ttc_threshold_seconds")
     if lagrangian["enabled"] and not risk["enabled"]:
         _raise_config_error(context, "risk.lagrangian.enabled", "requires risk.enabled")
     if risk["exclude_hazard_rewards"] and not lagrangian["enabled"]:

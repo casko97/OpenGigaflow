@@ -1974,7 +1974,10 @@ def load_env(args, seed=None, pin_workers=False):
     env_kwargs = dict(
         args["env"],
         risk_costs_enabled=risk["enabled"],
+        risk_transient_cost=risk["transient_cost"],
         risk_ttc_threshold_seconds=risk["ttc_threshold_seconds"],
+        risk_ttc_warning_seconds=risk["ttc_warning_seconds"],
+        risk_proximity_distance_m=risk["proximity_distance_m"],
         exclude_hazard_rewards=risk["exclude_hazard_rewards"],
     )
     return opengigaflow.vector.make(Drive, env_kwargs=env_kwargs, **vec_kwargs)

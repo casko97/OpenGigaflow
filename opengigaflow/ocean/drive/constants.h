@@ -333,6 +333,12 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 #define RISK_LATENT_IDX 0
 #define RISK_TRANSIENT_IDX 1
 #define RISK_COMPONENT_COUNT 2
+// Transient cost modes: binary flags TTC below the threshold; graded follows Dual-SAC's TTC + proximity risk
+#define RISK_TRANSIENT_BINARY 0
+#define RISK_TRANSIENT_GRADED 1
+#define RISK_GRADED_MAX 10.0f              // exp(1/TTC) saturates here (TTC ~0.43 s); graded costs are divided by it
+#define RISK_GRADED_TTC_FLOOR_SECONDS 0.1f // keeps expf(1/TTC) finite; far below the saturation point
+#define RISK_PROXIMITY_EXPONENT 4
 
 // Distance to collision
 #define DTC_FRONT_CONE_COS_THRESHOLD -0.90f       // 308 degree cone centered on ego heading (+-154 deg)

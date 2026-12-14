@@ -4,8 +4,9 @@
 #   COST_LIMIT=0.05 bash scripts/berzelius/risk-sweep.sh              # dry run
 #   COST_LIMIT=0.05 CONFIRM=1 bash scripts/berzelius/risk-sweep.sh    # submit
 # Settings, from the environment:
-#   COST_LIMIT (required)  threshold for fixed, starting forecast for ewaf: from step 2's losses/risk_estimate
-#   ARMS ("baseline fixed:state_value ewaf:state_value fixed:action_value ewaf:action_value")  arm[:critic_type]
+#   COST_LIMIT (required)  threshold for fixed, starting threshold for ewma and ewaf: from step 2's losses/risk_estimate
+#   ARMS ("baseline fixed:state_value ewaf:state_value fixed:action_value ewaf:action_value")  arm[:critic_type];
+#                        arms: baseline, critic_only, fixed, ewma, ewaf (see risk-train.sh)
 #   SEEDS ("1")          e.g. "1 2 3"; one seed per arm is a first look, not a result
 #   EXCLUDE_HAZARD_REWARDS (0), TOTAL_TIMESTEPS  passed to every job (see risk-train.sh)
 #   GPUS (4), HOURS (12)  per job: each job costs up to GPUS x HOURS GPU-h on thin nodes, twice that on fat

@@ -166,6 +166,8 @@ static void init_risk_env(
     env->costs = costs;
     env->risk_costs_enabled = 1;
     env->risk_ttc_threshold_seconds = 1.5f;
+    env->risk_ttc_warning_seconds = 3.0f;
+    env->risk_proximity_distance_m = 4.0f;
 }
 
 static int test_risk_costs_components(void) {
@@ -195,6 +197,46 @@ static int test_risk_costs_components(void) {
     init_risk_env(&env, agents, active, costs, 40.0f);
     compute_risk_costs(&env, 0);
     EXPECT_NEAR(costs[RISK_LATENT_IDX], 0.0f, 1e-6f);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0f, 1e-6f);
+    return 0;
+}
+
+static int test_risk_graded_transient_cost(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    // TTC 0.4 s: exp(1/TTC) saturates at the cap
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    env.risk_transient_mode = RISK_TRANSIENT_GRADED;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 1.0f, 1e-6f);
+
+    // TTC 2.25 s: halfway down the warning ramp, a tenth of the cap
+    init_risk_env(&env, agents, active, costs, 26.5f);
+    env.risk_transient_mode = RISK_TRANSIENT_GRADED;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.05f, 1e-5f);
+
+    // TTC 3.6 s: past the warning horizon
+    init_risk_env(&env, agents, active, costs, 40.0f);
+    env.risk_transient_mode = RISK_TRANSIENT_GRADED;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0f, 1e-6f);
+
+    // stationary ego 2 m behind the lead: proximity alone, (1 - 2/4)^4
+    init_risk_env(&env, agents, active, costs, 6.0f);
+    env.risk_transient_mode = RISK_TRANSIENT_GRADED;
+    agents[0].sim_vx = 0.0f;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0625f, 1e-5f);
+
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    env.risk_transient_mode = RISK_TRANSIENT_GRADED;
+    agents[0].metrics_array[COLLISION_IDX] = 1.0f;
+    compute_risk_costs(&env, 0);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 1.0f, 1e-6f);
     EXPECT_NEAR(costs[RISK_TRANSIENT_IDX], 0.0f, 1e-6f);
     return 0;
 }
@@ -584,6 +626,7 @@ int main(void) {
     RUN_TEST(test_reward_terminal_components);
     RUN_TEST(test_reward_excludes_hazard_terms);
     RUN_TEST(test_risk_costs_components);
+    RUN_TEST(test_risk_graded_transient_cost);
     RUN_TEST(test_reward_goal_speed_gating);
     RUN_TEST(test_reward_coef_goal_speed_pinned);
     RUN_TEST(test_partner_obs_relative_velocity);

@@ -13,10 +13,12 @@ def lagrangian_config(**overrides):
         "lambda_learning_rate": 0.1,
         "threshold_mode": "fixed",
         "cost_limit": 0.01,
-        "ewaf_alpha": 0.1,
-        "ewaf_catchup_alpha": 0.5,
-        "ewaf_catchup_band": 0.5,
-        "ewaf_tightening": 0.1,
+        "ewma_alpha": 0.1,
+        "ewma_catchup_alpha": 0.5,
+        "ewma_catchup_band": 0.5,
+        "ewma_tightening": 0.1,
+        "ewaf_weight_floor": 0.01,
+        "ewaf_decay_scale": 1.0,
         "min_cost_limit": 0.001,
     }
     config.update(overrides)
@@ -32,22 +34,22 @@ def test_lambda_starts_at_its_initial_value():
 def test_lambda_moves_toward_the_threshold(measured_risk, direction):
     lagrangian = risk_learning.RiskLagrangian(lagrangian_config(), "cpu")
     initial = lagrangian.multiplier
-    stats = lagrangian.update(measured_risk)
+    stats = lagrangian.update(measured_risk, 0.0)
     assert direction * (lagrangian.multiplier - initial) > 0.0
     assert stats["risk_threshold"] == 0.01
 
 
-def test_ewaf_forecast_catches_up_outside_the_band():
-    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
-    lagrangian.update(0.011)
+def test_ewma_forecast_catches_up_outside_the_band():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewma"), "cpu")
+    lagrangian.update(0.011, 0.0)
     assert math.isclose(lagrangian.risk_forecast, 0.01 + 0.1 * 0.001, rel_tol=1e-9)
     forecast = lagrangian.risk_forecast
-    lagrangian.update(0.05)
+    lagrangian.update(0.05, 0.0)
     assert math.isclose(lagrangian.risk_forecast, forecast + 0.5 * (0.05 - forecast), rel_tol=1e-9)
 
 
-def test_ewaf_threshold_tightens_below_the_forecast_down_to_its_floor():
-    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
+def test_ewma_threshold_tightens_below_the_forecast_down_to_its_floor():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewma"), "cpu")
     assert math.isclose(lagrangian.threshold(), 0.9 * 0.01)
     lagrangian.risk_forecast = 0.0005
     assert lagrangian.threshold() == 0.001
@@ -66,10 +68,68 @@ def test_combined_advantage_weighs_standardized_terms_by_lambda():
     assert combined[0, 3].item() == 0.0
 
 
-def test_state_round_trips():
-    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
-    lagrangian.update(0.05)
-    restored = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
+@pytest.mark.parametrize("threshold_mode", ["ewma", "ewaf"])
+def test_state_round_trips(threshold_mode):
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode=threshold_mode), "cpu")
+    lagrangian.update(0.05, 0.2)
+    lagrangian.update(0.03, 0.1)
+    restored = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode=threshold_mode), "cpu")
     restored.load_state_dict(lagrangian.state_dict())
     assert restored.multiplier == lagrangian.multiplier
+    assert restored.threshold() == lagrangian.threshold()
     assert restored.risk_forecast == lagrangian.risk_forecast
+    assert restored.ewaf_adapt_weight == lagrangian.ewaf_adapt_weight
+    assert restored.previous_measured_risk == lagrangian.previous_measured_risk
+
+
+def test_ewaf_first_update_keeps_the_threshold_and_follows_the_reference_weights():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
+    stats = lagrangian.update(0.05, 0.2)
+    assert stats["risk_threshold"] == 0.01
+    assert lagrangian.threshold() == 0.01
+    adapt = 0.5 * math.exp(-(math.tanh(lagrangian.multiplier) / 2.0 + 0.5))
+    keep = 0.5 * math.exp(-0.2)
+    assert math.isclose(lagrangian.ewaf_adapt_weight, adapt / (adapt + keep), rel_tol=1e-9)
+    assert math.isclose(lagrangian.ewaf_adapt_weight + lagrangian.ewaf_keep_weight, 1.0)
+
+
+def test_ewaf_threshold_moves_by_the_adapt_weighted_risk_change():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf"), "cpu")
+    lagrangian.update(0.05, 0.0)
+    lagrangian.update(0.03, 0.0)
+    assert math.isclose(lagrangian.threshold(), 0.01 + lagrangian.ewaf_adapt_weight * (0.03 - 0.05), rel_tol=1e-9)
+    assert lagrangian.threshold() >= 0.001
+
+
+def test_ewaf_locks_under_a_large_lambda_without_collisions():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf", lambda_initial=20.0), "cpu")
+    for _ in range(20):
+        lagrangian.update(0.01, 0.0)
+    assert lagrangian.ewaf_adapt_weight < 0.02
+    locked_threshold = lagrangian.threshold()
+    lagrangian.update(0.5, 0.0)
+    assert lagrangian.threshold() - locked_threshold < 0.02 * 0.49
+
+
+def test_ewaf_collisions_under_a_small_lambda_release_the_lock():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(threshold_mode="ewaf", lambda_initial=0.01), "cpu")
+    lagrangian.ewaf_adapt_weight = 0.01
+    lagrangian.ewaf_keep_weight = 0.99
+    for _ in range(20):
+        lagrangian.update(0.01, 1.0)
+    assert lagrangian.ewaf_adapt_weight > 0.9
+
+
+def test_ewaf_weights_never_drop_below_the_floor_before_normalizing():
+    lagrangian = risk_learning.RiskLagrangian(
+        lagrangian_config(threshold_mode="ewaf", lambda_initial=20.0, ewaf_decay_scale=50.0), "cpu"
+    )
+    lagrangian.update(0.01, 1.0)
+    assert lagrangian.ewaf_adapt_weight >= 0.01 / (1.0 + 0.01)
+
+
+def test_collision_rate_counts_latent_events_per_episode_end():
+    latent = torch.tensor([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
+    terminals = torch.tensor([[False, True, False, False], [False, False, False, True]])
+    assert risk_learning.distributed_collision_rate(latent, terminals) == 0.5
+    assert risk_learning.distributed_collision_rate(latent, torch.zeros_like(terminals)) == 0.0

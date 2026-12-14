@@ -201,7 +201,10 @@ struct Drive {
     int traffic_light_behavior;
     int disable_red_light_infractions;
     int risk_costs_enabled;
+    int risk_transient_mode;
     float risk_ttc_threshold_seconds;
+    float risk_ttc_warning_seconds;
+    float risk_proximity_distance_m;
     int exclude_hazard_rewards;
     int disable_stop_sign_infractions;
     float traffic_light_green_min_s;  // training cycles: green ~ U(min, TL_DEFAULT_GREEN_DURATION)
@@ -4267,17 +4270,38 @@ static void compute_metrics(Drive *env, int agent_idx, int log_idx) {
     }
 }
 
+static float graded_transient_risk(Drive *env, Agent *agent) {
+    float ttc_seconds = agent->metrics_array[TTC_IDX];
+    float ttc_risk = 0.0f;
+    if (ttc_seconds < env->risk_ttc_threshold_seconds) {
+        ttc_risk = fminf(expf(1.0f / fmaxf(ttc_seconds, RISK_GRADED_TTC_FLOOR_SECONDS)), RISK_GRADED_MAX);
+    } else if (ttc_seconds < env->risk_ttc_warning_seconds) {
+        ttc_risk = (env->risk_ttc_warning_seconds - ttc_seconds)
+            / (env->risk_ttc_warning_seconds - env->risk_ttc_threshold_seconds);
+    }
+    float proximity_risk = 0.0f;
+    float distance_m = agent->metrics_array[DISTANCE_TO_COLLISION_IDX];
+    if (distance_m < env->risk_proximity_distance_m) {
+        float closeness = 1.0f - distance_m / env->risk_proximity_distance_m;
+        proximity_risk = RISK_GRADED_MAX * powf(closeness, RISK_PROXIMITY_EXPONENT);
+    }
+    return fminf(ttc_risk + proximity_risk, RISK_GRADED_MAX) / RISK_GRADED_MAX;
+}
+
 static void compute_risk_costs(Drive *env, int i) {
     int agent_idx = env->active_agent_indices[i];
     Agent *agent = &env->agents[agent_idx];
     float *agent_costs = &env->costs[i * RISK_COMPONENT_COUNT];
     bool latent_event = agent->metrics_array[COLLISION_IDX] > 0.0f || agent->metrics_array[OFFROAD_IDX] > 0.0f;
-    // compute_rewards recomputes or resets TTC_IDX afterwards
+    // compute_rewards recomputes or resets TTC_IDX and DISTANCE_TO_COLLISION_IDX afterwards
     compute_agent_ttc(env, agent_idx);
-    bool close_conflict = agent->metrics_array[TTC_IDX] < env->risk_ttc_threshold_seconds;
+    float transient_risk = (agent->metrics_array[TTC_IDX] < env->risk_ttc_threshold_seconds) ? 1.0f : 0.0f;
+    if (env->risk_transient_mode == RISK_TRANSIENT_GRADED) {
+        transient_risk = graded_transient_risk(env, agent);
+    }
     // components mutually exclusive: an event step is not also a close conflict
     agent_costs[RISK_LATENT_IDX] = latent_event ? 1.0f : 0.0f;
-    agent_costs[RISK_TRANSIENT_IDX] = (close_conflict && !latent_event) ? 1.0f : 0.0f;
+    agent_costs[RISK_TRANSIENT_IDX] = latent_event ? 0.0f : transient_risk;
 }
 
 static void compute_rewards(Drive *env, int i) {

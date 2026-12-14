@@ -16,14 +16,15 @@ def test_defaults_leave_risk_off_and_validate():
     validate_opengigaflow_config(args, "test")
 
 
+@pytest.mark.parametrize("threshold_mode", ["fixed", "ewma", "ewaf"])
 @pytest.mark.parametrize("critic_type", ["state_value", "action_value"])
-def test_full_risk_setup_validates(critic_type):
+def test_full_risk_setup_validates(critic_type, threshold_mode):
     args = risk_config(
         "risk.enabled=true",
         f"risk.critic_type={critic_type}",
         "risk.exclude_hazard_rewards=true",
         "risk.lagrangian.enabled=true",
-        "risk.lagrangian.threshold_mode=ewaf",
+        f"risk.lagrangian.threshold_mode={threshold_mode}",
     )
     validate_opengigaflow_config(args, "test")
 
@@ -35,7 +36,9 @@ def test_full_risk_setup_validates(critic_type):
         (["risk.enabled=true", "risk.exclude_hazard_rewards=true"], "requires risk.lagrangian.enabled"),
         (["risk.enabled=true", "risk.latent_weight=0", "risk.transient_weight=0"], "must not both be 0"),
         (["risk.lagrangian.min_cost_limit=0.01"], "must not exceed risk.lagrangian.cost_limit"),
-        (["risk.lagrangian.ewaf_catchup_alpha=0.01"], "must be at least ewaf_alpha"),
+        (["risk.lagrangian.ewma_catchup_alpha=0.01"], "must be at least ewma_alpha"),
+        (["risk.lagrangian.ewaf_weight_floor=0.5"], "must be below 0.5"),
+        (["risk.ttc_warning_seconds=1.0"], "must be at least risk.ttc_threshold_seconds"),
         (["risk.tcn_channels=[]"], "non-empty list"),
         (["risk.enabled=true", "env.collision_behavior=ignore"], "must be stop when risk.enabled"),
         (

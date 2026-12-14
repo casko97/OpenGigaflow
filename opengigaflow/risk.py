@@ -10,9 +10,10 @@ from opengigaflow.ocean import torch as drive_torch
 from opengigaflow.ocean.drive import binding
 
 THRESHOLD_MODE_FIXED = "fixed"
+THRESHOLD_MODE_EWMA = "ewma"
 THRESHOLD_MODE_EWAF = "ewaf"
 ADVANTAGE_STD_EPSILON = 1e-8
-RISK_STATE_VERSION = 1
+RISK_STATE_VERSION = 2
 EMBEDDING_REFRESH_CHUNK_ROWS = 16384
 RISK_COMPONENT_NAMES = {binding.RISK_LATENT_IDX: "latent", binding.RISK_TRANSIENT_IDX: "transient"}
 RISK_CRITIC_POLICY_KEYS = (
@@ -102,6 +103,16 @@ def distributed_rate_per_decision(values, masks):
     return totals[0] / totals[1]
 
 
+def distributed_collision_rate(latent_costs, terminals):
+    """Latent events per episode end over the rollout, capped at 1."""
+    totals = torch.stack([latent_costs.sum().double(), terminals.sum().double()])
+    if torch.distributed.is_initialized():
+        torch.distributed.all_reduce(totals, op=torch.distributed.ReduceOp.SUM)
+    if totals[1].item() == 0:
+        return 0.0
+    return min(1.0, (totals[0] / totals[1]).item())
+
+
 def distributed_standardize(values, masks):
     mean = distributed_masked_mean(values, masks)
     std = distributed_masked_mean((values.double() - mean).square(), masks).sqrt()
@@ -170,17 +181,23 @@ class RiskHistory:
 
 
 class RiskLagrangian:
-    """lambda = softplus(parameter), raised while the measured risk exceeds the (fixed or EWAF) threshold."""
+    """lambda = softplus(parameter), raised while the measured risk exceeds the fixed, EWMA or EWAF threshold."""
 
     def __init__(self, lagrangian_config, device):
         self.threshold_mode = lagrangian_config["threshold_mode"]
         self.cost_limit = lagrangian_config["cost_limit"]
         self.min_cost_limit = lagrangian_config["min_cost_limit"]
-        self.ewaf_alpha = lagrangian_config["ewaf_alpha"]
-        self.ewaf_catchup_alpha = lagrangian_config["ewaf_catchup_alpha"]
-        self.ewaf_catchup_band = lagrangian_config["ewaf_catchup_band"]
-        self.ewaf_tightening = lagrangian_config["ewaf_tightening"]
+        self.ewma_alpha = lagrangian_config["ewma_alpha"]
+        self.ewma_catchup_alpha = lagrangian_config["ewma_catchup_alpha"]
+        self.ewma_catchup_band = lagrangian_config["ewma_catchup_band"]
+        self.ewma_tightening = lagrangian_config["ewma_tightening"]
+        self.ewaf_weight_floor = lagrangian_config["ewaf_weight_floor"]
+        self.ewaf_decay_scale = lagrangian_config["ewaf_decay_scale"]
         self.risk_forecast = self.cost_limit
+        self.ewaf_threshold = self.cost_limit
+        self.ewaf_keep_weight = 0.5
+        self.ewaf_adapt_weight = 0.5
+        self.previous_measured_risk = None
         initial_parameter = math.log(math.expm1(lagrangian_config["lambda_initial"]))
         self.lambda_parameter = torch.tensor(initial_parameter, device=device, requires_grad=True)
         self.optimizer = torch.optim.Adam([self.lambda_parameter], lr=lagrangian_config["lambda_learning_rate"])
@@ -192,19 +209,44 @@ class RiskLagrangian:
     def threshold(self):
         if self.threshold_mode == THRESHOLD_MODE_FIXED:
             return self.cost_limit
-        return max(self.min_cost_limit, (1.0 - self.ewaf_tightening) * self.risk_forecast)
+        if self.threshold_mode == THRESHOLD_MODE_EWMA:
+            return max(self.min_cost_limit, (1.0 - self.ewma_tightening) * self.risk_forecast)
+        return self.ewaf_threshold
 
-    def update(self, measured_risk):
+    def update(self, measured_risk, collision_rate):
         threshold = self.threshold()
         lambda_loss = -F.softplus(self.lambda_parameter) * (measured_risk - threshold)
         self.optimizer.zero_grad()
         lambda_loss.backward()
         self.optimizer.step()
+        stats = {"risk_lambda": self.multiplier, "risk_threshold": threshold}
+        if self.threshold_mode == THRESHOLD_MODE_EWMA:
+            self._update_ewma(measured_risk)
+            stats["risk_forecast"] = self.risk_forecast
         if self.threshold_mode == THRESHOLD_MODE_EWAF:
-            relative_gap = abs(measured_risk - self.risk_forecast) / max(self.risk_forecast, self.min_cost_limit)
-            alpha = self.ewaf_catchup_alpha if relative_gap > self.ewaf_catchup_band else self.ewaf_alpha
-            self.risk_forecast += alpha * (measured_risk - self.risk_forecast)
-        return {"risk_lambda": self.multiplier, "risk_threshold": threshold, "risk_forecast": self.risk_forecast}
+            self._update_ewaf(measured_risk, collision_rate)
+            stats["risk_ewaf_keep_weight"] = self.ewaf_keep_weight
+            stats["risk_ewaf_adapt_weight"] = self.ewaf_adapt_weight
+        return stats
+
+    def _update_ewma(self, measured_risk):
+        relative_gap = abs(measured_risk - self.risk_forecast) / max(self.risk_forecast, self.min_cost_limit)
+        alpha = self.ewma_catchup_alpha if relative_gap > self.ewma_catchup_band else self.ewma_alpha
+        self.risk_forecast += alpha * (measured_risk - self.risk_forecast)
+
+    def _update_ewaf(self, measured_risk, collision_rate):
+        """Dual-SAC's two-expert forecaster: a large lambda locks the threshold, collisions release it."""
+        risk_change = 0.0 if self.previous_measured_risk is None else measured_risk - self.previous_measured_risk
+        self.previous_measured_risk = measured_risk
+        lambda_pressure = math.tanh(self.multiplier) / 2.0 + 0.5
+        adapt_weight = self.ewaf_adapt_weight * math.exp(-self.ewaf_decay_scale * lambda_pressure)
+        keep_weight = self.ewaf_keep_weight * math.exp(-self.ewaf_decay_scale * collision_rate)
+        adapt_weight = max(adapt_weight, self.ewaf_weight_floor)
+        keep_weight = max(keep_weight, self.ewaf_weight_floor)
+        weight_total = adapt_weight + keep_weight
+        self.ewaf_adapt_weight = adapt_weight / weight_total
+        self.ewaf_keep_weight = keep_weight / weight_total
+        self.ewaf_threshold = max(self.min_cost_limit, self.ewaf_threshold + self.ewaf_adapt_weight * risk_change)
 
     def combine_advantages(self, task_advantages, risk_advantages, masks):
         """(A_task - lambda * A_risk) / (1 + lambda) over separately standardized advantages, so lambda is unitless."""
@@ -218,6 +260,10 @@ class RiskLagrangian:
             "lambda_parameter": self.lambda_parameter.detach().clone(),
             "optimizer": self.optimizer.state_dict(),
             "risk_forecast": self.risk_forecast,
+            "ewaf_threshold": self.ewaf_threshold,
+            "ewaf_keep_weight": self.ewaf_keep_weight,
+            "ewaf_adapt_weight": self.ewaf_adapt_weight,
+            "previous_measured_risk": self.previous_measured_risk,
         }
 
     def load_state_dict(self, state):
@@ -225,6 +271,10 @@ class RiskLagrangian:
             self.lambda_parameter.copy_(state["lambda_parameter"])
         self.optimizer.load_state_dict(state["optimizer"])
         self.risk_forecast = state["risk_forecast"]
+        self.ewaf_threshold = state["ewaf_threshold"]
+        self.ewaf_keep_weight = state["ewaf_keep_weight"]
+        self.ewaf_adapt_weight = state["ewaf_adapt_weight"]
+        self.previous_measured_risk = state["previous_measured_risk"]
 
 
 class RiskLearner:
@@ -319,7 +369,9 @@ class RiskLearner:
         stats["risk_estimate"] = measured_risk
         if self.lagrangian is None:
             return None, stats
-        stats.update(self.lagrangian.update(measured_risk))
+        collision_rate = distributed_collision_rate(self.costs[:, :, binding.RISK_LATENT_IDX], terminals)
+        stats["risk_collision_rate"] = collision_rate
+        stats.update(self.lagrangian.update(measured_risk, collision_rate))
         risk_advantages = (advantages * self.component_weights).sum(dim=2)
         stats["risk_advantage_abs_mean"] = distributed_masked_mean(risk_advantages.abs(), masks).item()
         return risk_advantages, stats

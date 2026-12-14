@@ -23,7 +23,8 @@
 #   EXCLUDE_HAZARD_REWARDS (0)  1: collision/offroad penalties reach the actor only as risk (lambda arms only)
 #   SEED (1)             train.seed and vec.seed
 #   TOTAL_TIMESTEPS (2000000000)  agent steps over all ranks; equal across arms so the runs compare
-#   RUN_NAME             default risk_<arm>[_<critic>][_nohazard]_s<seed>
+#   RUN_TAG              optional label in the default RUN_NAME, so a rerun starts fresh instead of resuming
+#   RUN_NAME             default risk_<arm>[_<critic>][_nohazard][_<tag>]_s<seed>
 #   MAX_MINIBATCH (65536)  accumulation microbatch for 40 GB GPUs; 131072 on fat nodes
 #   CHECKPOINT_INTERVAL (5)  epochs between trainer_state.pt saves, what a resubmission resumes from
 #   EVAL (1)             0: skip the selfplay_fast eval after training
@@ -59,7 +60,8 @@ if [ "$EXCLUDE_HAZARD_REWARDS" = 1 ]; then
     risk_overrides+=(risk.exclude_hazard_rewards=true)
     run_suffix="${run_suffix}_nohazard"
 fi
-RUN_NAME=${RUN_NAME:-risk_${ARM}${run_suffix}_s${SEED}}
+RUN_TAG=${RUN_TAG:-}
+RUN_NAME=${RUN_NAME:-risk_${ARM}${run_suffix}${RUN_TAG:+_$RUN_TAG}_s${SEED}}
 if [ "$WANDB" = 1 ] && [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs api.wandb.ai ~/.netrc; then
     echo "WANDB=1 needs WANDB_API_KEY in the environment or a stored 'wandb login'" >&2; exit 2
 fi

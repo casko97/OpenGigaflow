@@ -17,6 +17,7 @@
 #   NODE_TYPE (fat)      fat (80 GB, 2 GPU-h per hour) | thin (40 GB, 1 GPU-h per hour, 65,536-sample microbatches)
 #   EPOCH_AGENT_STEPS (16777216)  vec.num_envs x env.num_agents x train.bptt_horizon of the default config
 #   WANDB (0)            1: log to wandb too; export WANDB_API_KEY first (read -rs keeps it out of the history)
+#   RUN_TAG              optional label added to every run name, e.g. long, so reruns start fresh
 #   ACCOUNT (berzelius-2026-211)
 # A job that runs out of wall time resumes from its trainer_state.pt when the same command is submitted again.
 set -euo pipefail
@@ -32,6 +33,7 @@ EPOCH_AGENT_STEPS=${EPOCH_AGENT_STEPS:-16777216}
 ACCOUNT=${ACCOUNT:-berzelius-2026-211}
 CONFIRM=${CONFIRM:-0}
 WANDB=${WANDB:-0}
+RUN_TAG=${RUN_TAG:-}
 GPUS=1
 MAX_JOB_HOURS=72
 
@@ -66,11 +68,11 @@ for arm_spec in $ARMS; do
         job_count=$((job_count + 1))
         echo "ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS ($epoch_count epochs): 1 $NODE_TYPE GPU x $HOURS h"
         [ "$CONFIRM" = 1 ] || continue
-        ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS MAX_MINIBATCH=$max_minibatch WANDB=$WANDB \
+        ARM=$arm CRITIC_TYPE=$critic_type SEED=$seed TOTAL_TIMESTEPS=$TOTAL_TIMESTEPS MAX_MINIBATCH=$max_minibatch WANDB=$WANDB RUN_TAG=$RUN_TAG \
             sbatch -A "$ACCOUNT" --gpus "$GPUS" --constraint "$NODE_TYPE" --mem "$memory" --time "$HOURS:00:00" \
             scripts/berzelius/risk-train.sh
     done
 done
 echo "$job_count jobs x 1 $NODE_TYPE GPU x $HOURS h = up to $((job_count * HOURS * gpu_hour_cost)) GPU-h"
-echo "wandb: $([ "$WANDB" = 1 ] && echo on || echo off)"
+echo "wandb: $([ "$WANDB" = 1 ] && echo on || echo off)  run tag: ${RUN_TAG:-none}"
 [ "$CONFIRM" = 1 ] || echo "dry run: nothing submitted (CONFIRM=1 submits; check projinfo for the hours left first)"

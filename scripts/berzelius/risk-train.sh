@@ -65,6 +65,7 @@ set -u
 RUN_DIR=$PD/experiments/$RUN_NAME
 echo "START TIME: $(date)  run $RUN_NAME -> $RUN_DIR  ranks $GPU_COUNT  risk: ${risk_overrides[*]}"
 start_gpu_monitor "$RUN_DIR"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 start=$(date +%s)
 
 torchrun --standalone --nnodes=1 --nproc-per-node="$GPU_COUNT" --max_restarts=0 \

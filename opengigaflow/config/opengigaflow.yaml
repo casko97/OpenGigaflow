@@ -261,10 +261,10 @@ policy:
 safety:
   # Trains a standalone cost critic Q_c(o, a) on active hazards; it never changes the PPO actor or task critic.
   enabled: false
-  # Critic-only future-hazard discount. PPO reward/value discount remains train.gamma.
-  discount: 0.999
-  rollout_capacity: 8
-  positive_fraction: 0.5
+  # Cost discount gamma_c = exp(-env.dt / horizon_seconds)
+  horizon_seconds: 3.0
+  gae_lambda: 0.95
+  learning_rate: 0.0003
 train:
   seed: 42
   # Filename of the final model copy written into train.data_dir when training ends.

@@ -12,13 +12,12 @@
 #SBATCH --output=ogf_safety_discount_%A_%a.out
 #SBATCH --error=ogf_safety_discount_%A_%a.err
 #
-# Train three fresh standalone critics with shorter safety-only future-hazard
-# discounts. PPO reward/value discount remains train.gamma=0.999, and the
+# Train three fresh standalone cost critics with different safety horizons;
+# gamma_c = exp(-dt / horizon_seconds). PPO's train.gamma is unchanged, and the
 # critic never changes the actor, task critic, actions, or PPO loss.
 #
-# Array candidates: 0.98 (about 2.3 s half-life), 0.99 (4.6 s), and
-# 0.995 (9.2 s). Compare them against the completed 0.999 baseline only after
-# calibrating a separate fixed alert threshold for each checkpoint.
+# Array candidates: horizon_seconds 1.5, 3.0 (the default) and 6.0. Compare
+# them only after calibrating a separate fixed alert threshold per checkpoint.
 #
 # Submit from the checkout root:
 #   sbatch scripts/berzelius/safety-discount-pilot.sh
@@ -34,13 +33,13 @@ module load buildenv-gcccuda/12.1.1-gcc12.3.0
 
 set -u
 
-discounts=(0.98 0.99 0.995)
+horizons_seconds=(1.5 3.0 6.0)
 array_task_id=${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID is required}
 [[ "$array_task_id" =~ ^[0-2]$ ]] || { echo "Unsupported array task: $array_task_id" >&2; exit 2; }
-safety_discount=${discounts[array_task_id]}
+safety_horizon_seconds=${horizons_seconds[array_task_id]}
 source_model_path="weights/opengigaflow_v_1_0_0_seed_1000/final_model.pt"
 total_timesteps=${TOTAL_TIMESTEPS:-100000000}
-run_dir="experiments/safety_discount_${safety_discount}_${SLURM_ARRAY_JOB_ID}_${array_task_id}"
+run_dir="experiments/safety_horizon_${safety_horizon_seconds}_${SLURM_ARRAY_JOB_ID}_${array_task_id}"
 
 [[ -f "$source_model_path" ]] || { echo "Missing released checkpoint: $source_model_path" >&2; exit 1; }
 [[ "$total_timesteps" =~ ^[1-9][0-9]*$ ]] || { echo "TOTAL_TIMESTEPS must be a positive integer" >&2; exit 2; }
@@ -64,12 +63,10 @@ bash scripts/slurm/build_ext_if_changed.sh "$PWD"
 torchrun --standalone --nnodes=1 --nproc-per-node=1 \
     -m opengigaflow.rl train \
     "train.data_dir=${run_dir}" \
-    "run_name=safety_discount_${safety_discount}_${SLURM_ARRAY_JOB_ID}_${array_task_id}" \
+    "run_name=safety_horizon_${safety_horizon_seconds}_${SLURM_ARRAY_JOB_ID}_${array_task_id}" \
     "load_model_path=${source_model_path}" \
     "train.total_timesteps=${total_timesteps}" \
     train.minibatch_size=131072 \
     train.max_minibatch_size=131072 \
     safety.enabled=true \
-    "safety.discount=${safety_discount}" \
-    safety.rollout_capacity=8 \
-    safety.positive_fraction=0.5
+    "safety.horizon_seconds=${safety_horizon_seconds}"

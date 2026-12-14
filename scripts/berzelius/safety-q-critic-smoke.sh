@@ -56,6 +56,4 @@ torchrun --standalone --nnodes=1 --nproc-per-node=1 \
     train.bptt_horizon=16 \
     train.compile=false \
     safety.enabled=true \
-    safety.discount=0.98 \
-    safety.rollout_capacity=8 \
-    safety.positive_fraction=0.5
+    safety.horizon_seconds=3.0

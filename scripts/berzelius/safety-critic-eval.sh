@@ -32,11 +32,14 @@ set -u
 
 run_dir=${RUN_DIR:?Set RUN_DIR to the training run directory}
 model_path="${run_dir}/final_model.pt"
+safety_critic_path="${run_dir}/safety_critic_final_model.pt"
+benchmark=${BENCHMARK:-selfplay_fast}
 num_scenarios=${NUM_SCENARIOS:-250}
+scenario_length=${SCENARIO_LENGTH:-500}
 eval_agents=${EVAL_AGENTS:-64}
 eval_workers=${EVAL_WORKERS:-2}
 render_scenarios=${RENDER_SCENARIOS:-false}
-dt_seconds=${DT_SECONDS:-0.0667}
+eval_dt=${DT_SECONDS:-null}
 alert_rate=${ALERT_RATE:-0.05}
 risk_threshold=${RISK_THRESHOLD:-}
 calibration_scenarios=${CALIBRATION_SCENARIOS:-}
@@ -45,12 +48,15 @@ output_dir_name="safety_critic_eval"
 trace_path="${run_dir}/${output_dir_name}/${benchmark}/${output_subdir}/safety_critic_trace.npz"
 
 [[ -f "$model_path" ]] || { echo "Missing checkpoint: $model_path" >&2; exit 1; }
-[[ -f "${run_dir}/trainer_state.pt" ]] || { echo "Missing safety critic state: ${run_dir}/trainer_state.pt" >&2; exit 1; }
+[[ -f "$safety_critic_path" ]] || { echo "Missing safety critic: $safety_critic_path" >&2; exit 1; }
 [[ "$benchmark" =~ ^[A-Za-z0-9_]+$ ]] || { echo "BENCHMARK must contain only letters, digits, and underscores" >&2; exit 2; }
 [[ "$num_scenarios" =~ ^[1-9][0-9]*$ ]] || { echo "NUM_SCENARIOS must be a positive integer" >&2; exit 2; }
+[[ "$scenario_length" =~ ^[1-9][0-9]*$ ]] || { echo "SCENARIO_LENGTH must be a positive integer" >&2; exit 2; }
 [[ "$eval_agents" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_AGENTS must be a positive integer" >&2; exit 2; }
 [[ "$eval_workers" =~ ^[1-9][0-9]*$ ]] || { echo "EVAL_WORKERS must be a positive integer" >&2; exit 2; }
 [[ "$render_scenarios" == "true" || "$render_scenarios" == "false" ]] || { echo "RENDER_SCENARIOS must be true or false" >&2; exit 2; }
+[[ "$eval_dt" == "null" || "$eval_dt" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || { echo "DT_SECONDS must be a positive decimal" >&2; exit 2; }
+[[ "$alert_rate" =~ ^(0?[.][0-9]+|1([.]0*)?)$ ]] || { echo "ALERT_RATE must be in (0, 1]" >&2; exit 2; }
 if [[ -n "$risk_threshold" && ! "$risk_threshold" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
     echo "RISK_THRESHOLD must be a non-negative decimal" >&2
     exit 2
@@ -81,6 +87,7 @@ python -m opengigaflow.rl eval "$benchmark" \
     "eval.num_agents=${eval_agents}" \
     "vec.num_envs=${eval_workers}" \
     "eval.dt=${eval_dt}" \
+    "env.scenario_length=${scenario_length}" \
     "eval.output_dir_name=${output_dir_name}" \
     "eval.output_subdir=${output_subdir}" \
     "eval.render_scenarios=${render_scenarios}" \
@@ -88,13 +95,14 @@ python -m opengigaflow.rl eval "$benchmark" \
     "eval.capture_observations=false"
 
 [[ -f "$trace_path" ]] || { echo "Expected trace was not written: $trace_path" >&2; exit 1; }
-analysis_args=(--dt-seconds="$dt_seconds" --alert-rate="$alert_rate")
+analysis_args=()
 if [[ -n "$risk_threshold" ]]; then
     analysis_args+=(--risk-threshold="$risk_threshold")
 fi
 if [[ -n "$calibration_scenarios" ]]; then
     analysis_args+=(
         --calibration-scenarios="$calibration_scenarios"
+        --calibration-alert-rate="$alert_rate"
         --scenario-length-steps="$scenario_length"
         --agents-per-worker="$eval_agents"
         --workers="$eval_workers"

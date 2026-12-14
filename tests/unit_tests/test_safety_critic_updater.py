@@ -1,102 +1,83 @@
+import contextlib
+
+import pytest
 import torch
 
-from opengigaflow.rl import SafetyCriticUpdater, SafetyRolloutFIFO
+from opengigaflow.rl import SafetyCriticUpdater
 
 
-def test_updater_changes_only_the_standalone_safety_critic():
-    safety_critic = torch.nn.Linear(1, 2, bias=False)
-    task_critic = torch.nn.Linear(1, 1, bias=False)
-    task_weight_before = task_critic.weight.detach().clone()
-    optimizer = torch.optim.SGD(safety_critic.parameters(), lr=0.1)
-    updater = SafetyCriticUpdater(
-        safety_critic,
-        optimizer,
-        SafetyRolloutFIFO(rollout_capacity=8),
+class PerActionCostCritic(torch.nn.Module):
+    def __init__(self, action_count):
+        super().__init__()
+        self.linear = torch.nn.Linear(1, action_count)
+
+    def forward(self, observations):
+        return self.linear(observations)
+
+
+def _updater(critic, seed=3):
+    return SafetyCriticUpdater(
+        critic,
+        torch.optim.SGD(critic.parameters(), lr=0.5),
         minibatch_size=2,
         update_epochs=2,
-        positive_fraction=0.5,
         max_grad_norm=1.0,
+        generator=torch.Generator().manual_seed(seed),
+        amp_context=contextlib.nullcontext(),
     )
+
+
+def _rollout():
     observations = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
-    actions = torch.tensor([[0, 1, 0, 1]])
+    actions = torch.tensor([[0, 1, 1, 0]], dtype=torch.int32)
     returns = torch.tensor([[0.0, 1.0, 0.0, 1.0]])
-    active_hazards = torch.tensor([[False, True, False, True]])
-    masks = torch.ones((1, 4), dtype=torch.bool)
-    safety_weight_before = safety_critic.weight.detach().clone()
+    labels = torch.tensor([[False, True, False, False]])
+    masks = torch.tensor([[True, True, True, False]])
+    return observations, actions, returns, labels, masks
 
-    stats = updater.update(observations, actions, returns, active_hazards, masks)
 
+def test_updater_trains_only_the_taken_action_on_valid_rows():
+    torch.manual_seed(0)
+    critic = PerActionCostCritic(action_count=3)
+    task_critic = torch.nn.Linear(1, 1)
+    task_weight_before = task_critic.weight.detach().clone()
+    untaken_weight_before = critic.linear.weight[2].detach().clone()
+
+    stats = _updater(critic).update(*_rollout())
+
+    assert stats["safety_critic_valid_rows"] == 3
     assert stats["safety_critic_updates"] == 4
-    assert stats["safety_critic_fifo_rows"] == 4
     assert stats["safety_critic_positive_rows"] == 1
-    assert stats["safety_critic_positive_fraction"] == 0.5
-    assert stats["safety_critic_action_coverage"] == 1.0
-    assert stats["safety_critic_positive_action_coverage"] == 0.5
-    assert stats["safety_critic_min_action_rows"] == 2
-    assert stats["safety_critic_min_positive_action_rows"] == 0
-    assert torch.isfinite(torch.tensor(stats["safety_critic_explained_variance"]))
-    assert not torch.equal(safety_critic.weight, safety_weight_before)
+    assert stats["safety_critic_positive_fraction"] == 1 / 3
+    assert stats["safety_critic_action_coverage"] == pytest.approx(2 / 3)
+    assert stats["safety_critic_positive_action_coverage"] == pytest.approx(1 / 3)
+    assert stats["safety_critic_min_action_rows"] == 0
+    assert torch.isfinite(torch.tensor(stats["safety_critic_loss"]))
+    torch.testing.assert_close(critic.linear.weight[2], untaken_weight_before)
     torch.testing.assert_close(task_critic.weight, task_weight_before)
 
 
-def test_updater_regresses_only_the_executed_action_value():
-    safety_critic = torch.nn.Linear(1, 2, bias=False)
-    safety_critic.weight.data.zero_()
-    updater = SafetyCriticUpdater(
-        safety_critic,
-        torch.optim.SGD(safety_critic.parameters(), lr=0.1),
-        SafetyRolloutFIFO(rollout_capacity=8),
-        minibatch_size=2,
-        update_epochs=1,
-        positive_fraction=0.0,
-        max_grad_norm=1.0,
-    )
-    observations = torch.tensor([[[1.0], [2.0]]])
-    actions = torch.tensor([[0, 0]])
-    returns = torch.tensor([[1.0, 1.0]])
-    active_hazards = torch.tensor([[True, True]])
-    masks = torch.ones((1, 2), dtype=torch.bool)
+def test_updater_shuffles_from_its_own_generator_without_touching_the_global_stream():
+    torch.manual_seed(0)
+    first_critic = PerActionCostCritic(action_count=3)
+    second_critic = PerActionCostCritic(action_count=3)
+    second_critic.load_state_dict(first_critic.state_dict())
 
-    updater.update(observations, actions, returns, active_hazards, masks)
+    torch.manual_seed(42)
+    _updater(first_critic).update(*_rollout())
+    after_update = torch.rand(1)
+    torch.manual_seed(42)
+    _updater(second_critic).update(*_rollout())
 
-    assert safety_critic.weight[0].item() != 0.0
-    assert safety_critic.weight[1].item() == 0.0
+    torch.manual_seed(42)
+    assert torch.equal(after_update, torch.rand(1))
+    torch.testing.assert_close(first_critic.linear.weight, second_critic.linear.weight)
 
 
-def test_fifo_reports_action_and_positive_action_support():
-    fifo = SafetyRolloutFIFO(rollout_capacity=8)
-    fifo.append(
-        torch.zeros((1, 4, 1)),
-        torch.tensor([[0, 1, 1, 2]]),
-        torch.zeros((1, 4)),
-        torch.tensor([[False, True, True, False]]),
-        torch.ones((1, 4), dtype=torch.bool),
-    )
+def test_updater_skips_rollouts_without_valid_rows():
+    critic = PerActionCostCritic(action_count=2)
+    observations, actions, returns, labels, _ = _rollout()
 
-    action_rows, positive_action_rows = fifo.action_support(action_count=4)
+    stats = _updater(critic).update(observations, actions, returns, labels, torch.zeros((1, 4), dtype=torch.bool))
 
-    assert action_rows.tolist() == [1, 2, 1, 0]
-    assert positive_action_rows.tolist() == [0, 2, 0, 0]
-
-
-def test_updater_skips_empty_rollouts():
-    safety_critic = torch.nn.Linear(1, 1)
-    updater = SafetyCriticUpdater(
-        safety_critic,
-        torch.optim.SGD(safety_critic.parameters(), lr=0.1),
-        SafetyRolloutFIFO(rollout_capacity=8),
-        minibatch_size=2,
-        update_epochs=2,
-        positive_fraction=0.5,
-        max_grad_norm=1.0,
-    )
-
-    stats = updater.update(
-        torch.zeros((1, 2, 1)),
-        torch.zeros((1, 2), dtype=torch.long),
-        torch.zeros((1, 2)),
-        torch.zeros((1, 2), dtype=torch.bool),
-        torch.zeros((1, 2), dtype=torch.bool),
-    )
-
-    assert stats == {"safety_critic_updates": 0, "safety_critic_fifo_rows": 0}
+    assert stats == {"safety_critic_updates": 0, "safety_critic_valid_rows": 0}

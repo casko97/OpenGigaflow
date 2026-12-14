@@ -221,7 +221,7 @@ def test_replay_capture_keeps_shadow_action_candidates(tmp_path):
     )
 
     frame = capture.policy_history
-    assert frame["shadow_available"].tolist() == [[True, True]]
-    assert frame["shadow_action"].tolist() == [[2, 0]]
-    np.testing.assert_allclose(frame["shadow_candidate_risk"], [[[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]]])
-    np.testing.assert_array_equal(frame["shadow_action_risks"], [[[50, 100, 150, 200], [100, 150, 200, 250]]])
+    assert frame["shadow_available"][:1].tolist() == [[True, True]]
+    assert frame["shadow_action"][:1].tolist() == [[2, 0]]
+    np.testing.assert_allclose(frame["shadow_candidate_risk"][:1], [[[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]]])
+    np.testing.assert_array_equal(frame["shadow_action_risks"][:1], [[[50, 100, 150, 200], [100, 150, 200, 250]]])

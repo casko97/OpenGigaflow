@@ -3,150 +3,102 @@ import pytest
 
 from opengigaflow.ocean.evaluation_utils.safety_critic_metrics import (
     TraceRows,
+    action_q_diagnostics,
     analyze_trace,
     event_warnings,
     future_event_labels,
     realized_discounted_hazard,
-    ttc_dtc_hazard_entry_alerts,
-    ttc_dtc_event_alignment,
-    warning_metrics_for_events,
-    post_event_detection_metrics,
-    calibrate_active_hazard_threshold,
-    evaluate_active_hazard_threshold,
     reconstruct_scenario_ids,
+    ttc_dtc_hazard_entry_alerts,
 )
 
 
-def test_future_safety_labels_do_not_cross_episode_boundaries():
-    labels = future_safety_labels(
-        safety_costs=np.array([0.0, 0.0, 1.0, 0.0]),
-        agent_ids=np.array([0, 0, 0, 0]),
-        step_indices=np.array([0, 1, 2, 3]),
-        terminals=np.array([False, True, False, False]),
-        truncations=np.zeros(4, dtype=bool),
-        horizon_steps=2,
-    )
-
-    assert labels.tolist() == [False, False, True, False]
-
-
-def test_analyze_trace_reports_perfect_ranking_and_fixed_alert_metrics():
-    report = analyze_trace(
-        {
-            "prediction": np.array([0.1, 0.9, 0.2, 0.8]),
-            "safety_cost": np.array([0.0, 1.0, 0.0, 1.0]),
-            "agent_id": np.zeros(4, dtype=np.int32),
-            "step_index": np.arange(4),
-            "terminal": np.array([False, False, False, True]),
-            "truncation": np.zeros(4, dtype=bool),
-            "ttc_seconds": np.array([4.0, 1.0, 4.0, 1.0]),
-            "clearance_meters": np.array([3.0, 1.0, 3.0, 1.0]),
-            "close_conflict": np.array([0.0, 1.0, 0.0, 1.0]),
-        },
-        dt_seconds=1.0,
-        horizon_seconds=1.0,
-        alert_rate=0.5,
-    )
-
-    assert report["horizon_steps"] == 1
-    assert report["positive_rate"] == 0.5
-    assert report["auroc"] == 1.0
-    assert report["average_precision"] == 1.0
-    assert report["alert_precision"] == 1.0
-    assert report["alert_recall"] == 1.0
-    assert report["ttc_dtc_rule"]["alert_precision"] == 1.0
-    assert report["ttc_dtc_rule"]["alert_recall"] == 1.0
-
-
-def test_analyze_trace_reports_action_q_policy_choice_diagnostics():
-    report = analyze_trace(
-        {
-            "prediction": np.array([0.2, 0.4, 0.3]),
-            "safety_cost": np.zeros(3),
-            "agent_id": np.zeros(3, dtype=np.int32),
-            "step_index": np.arange(3),
-            "terminal": np.array([False, False, True]),
-            "truncation": np.zeros(3, dtype=bool),
-            "ttc_seconds": np.full(3, 4.0),
-            "clearance_meters": np.full(3, 4.0),
-            "close_conflict": np.zeros(3),
-            "action_q_available": np.array([True, True, True]),
-            "policy_action": np.array([2, 1, 0]),
-            "lowest_risk_action": np.array([2, 0, 0]),
-            "policy_action_risk_rank": np.array([1, 3, 2]),
-            "policy_action_excess_risk": np.array([0.0, 0.4, 0.0]),
-            "shadow_available": np.array([True, True, True]),
-            "shadow_action": np.array([2, 0, 0]),
-            "shadow_risk": np.array([0.2, 0.1, 0.3]),
-            "shadow_candidate_action": np.array([[2, 1, 0], [1, 0, 2], [0, 2, 1]]),
-            "shadow_candidate_risk": np.array([[0.2, 0.3, 0.4], [0.4, 0.1, 0.5], [0.3, 0.4, 0.5]]),
-            "shadow_candidate_probability": np.array([[0.7, 0.2, 0.1], [0.6, 0.3, 0.1], [0.5, 0.3, 0.2]]),
-        },
-        dt_seconds=1.0,
-    )
-
-    assert report["action_q"] == {
-        "available": True,
-        "transition_count": 3,
-        "policy_selects_lowest_risk_fraction": pytest.approx(2 / 3),
-        "mean_policy_action_risk_rank": pytest.approx(2.0),
-        "median_policy_action_risk_rank": 2.0,
-        "mean_policy_action_excess_risk": pytest.approx(2 / 15),
-        "median_policy_action_excess_risk": 0.0,
-        "shadow_selector": {
-            "available": True,
-            "transition_count": 3,
-            "candidate_count": 3,
-            "override_fraction": pytest.approx(1 / 3),
-            "mean_risk_reduction": pytest.approx(0.1),
-            "median_risk_reduction": 0.0,
-            "mean_candidate_probability_mass": 1.0,
-        },
+def _trace(row_count, gamma_c=0.5, **columns):
+    trace = {
+        "safety_value": np.zeros(row_count),
+        "task_value": np.zeros(row_count),
+        "ttc_seconds": np.full(row_count, 5.0),
+        "clearance_meters": np.full(row_count, 10.0),
+        "safety_cost": np.zeros(row_count),
+        "collision": np.zeros(row_count),
+        "offroad": np.zeros(row_count),
+        "close_conflict": np.zeros(row_count),
+        "active_hazard": np.zeros(row_count),
+        "terminal": np.zeros(row_count, dtype=bool),
+        "truncation": np.zeros(row_count, dtype=bool),
+        "agent_id": np.zeros(row_count, dtype=np.int32),
+        "decision_mask": np.ones(row_count, dtype=bool),
+        "step_index": np.arange(row_count),
+        "dt_seconds": np.float64(1.0),
+        "gamma_c": np.float64(gamma_c),
     }
+    trace.update(columns)
+    return trace
 
 
-def test_analyze_trace_rejects_no_positive_or_negative_case_for_ranking_metrics():
-    report = analyze_trace(
-        {
-            "prediction": np.array([0.1, 0.2]),
-            "safety_cost": np.zeros(2),
-            "agent_id": np.zeros(2, dtype=np.int32),
-            "step_index": np.arange(2),
-            "terminal": np.array([False, True]),
-            "truncation": np.zeros(2, dtype=bool),
-            "ttc_seconds": np.full(2, 3.0),
-            "clearance_meters": np.full(2, 3.0),
-            "close_conflict": np.zeros(2),
-        },
-        dt_seconds=1.0,
+def test_trace_rows_split_episodes_by_agent_and_episode_end():
+    rows = TraceRows(
+        _trace(
+            6,
+            agent_id=np.array([1, 0, 1, 0, 1, 0]),
+            step_index=np.array([0, 0, 1, 1, 2, 2]),
+            terminal=np.array([False, True, False, False, False, False]),
+        )
     )
 
-    assert report["auroc"] is None
-    assert report["average_precision"] is None
+    assert rows.columns["agent_id"].tolist() == [0, 0, 0, 1, 1, 1]
+    assert rows.episode_ids.tolist() == [0, 1, 1, 2, 2, 2]
+    assert rows.row_in_episode.tolist() == [0, 0, 1, 0, 1, 2]
 
 
-def test_analyze_trace_reports_warning_lead_time_before_new_safety_events():
-    report = analyze_trace(
-        {
-            "prediction": np.array([0.9, 0.8, 0.1, 0.7, 0.2]),
-            "safety_cost": np.array([0.0, 0.0, 1.0, 0.0, 1.0]),
-            "agent_id": np.zeros(5, dtype=np.int32),
-            "step_index": np.arange(5),
-            "terminal": np.array([False, False, False, False, True]),
-            "truncation": np.zeros(5, dtype=bool),
-            "ttc_seconds": np.array([3.0, 3.0, 1.0, 3.0, 1.0]),
-            "clearance_meters": np.array([3.0, 3.0, 1.0, 3.0, 1.0]),
-            "close_conflict": np.array([0.0, 0.0, 1.0, 0.0, 1.0]),
-        },
-        dt_seconds=0.1,
-        horizon_seconds=0.2,
-        alert_rate=0.6,
+def test_only_episodes_with_decisions_are_resampled():
+    rows = TraceRows(
+        _trace(
+            6,
+            terminal=np.array([False, True, False, True, False, False]),
+            decision_mask=np.array([True, True, False, False, True, False]),
+        )
     )
 
-    assert report["event_count"] == 2
-    assert report["warned_event_count"] == 2
-    assert report["event_warning_recall"] == 1.0
-    assert report["mean_warning_lead_seconds"] == pytest.approx(0.15)
+    assert rows.episode_count == 3
+    assert rows.sampled_episode_count == 2
+    assert rows.sample_indices(np.array([0, 4])).tolist() == [0, 1]
+
+
+def test_future_event_labels_include_the_row_outcome_and_stop_at_episode_end():
+    rows = TraceRows(_trace(6, terminal=np.array([False, False, True, False, False, False])))
+    events = np.array([False, False, False, True, False, False])
+
+    assert future_event_labels(rows, events, horizon_steps=2).tolist() == [False, False, False, True, False, False]
+    events = np.array([False, False, True, False, False, False])
+    assert future_event_labels(rows, events, horizon_steps=2).tolist() == [False, True, True, False, False, False]
+
+
+def test_event_warnings_count_alerts_within_the_horizon_and_report_lead():
+    rows = TraceRows(_trace(6))
+    events = np.array([False, False, False, True, False, False])
+    alerts = np.array([True, True, False, False, False, False])
+
+    _, warned, lead_steps = event_warnings(rows, events, alerts, horizon_steps=3)
+
+    assert warned.tolist() == [True]
+    assert lead_steps.tolist() == [3]
+    _, warned, _ = event_warnings(rows, events, alerts, horizon_steps=2)
+    assert warned.tolist() == [False]
+
+
+def test_realized_discounted_hazard_matches_the_scaled_target_and_stops_after_a_stop():
+    rows = TraceRows(
+        _trace(
+            4,
+            gamma_c=0.5,
+            active_hazard=np.array([0.0, 1.0, 1.0, 1.0]),
+            collision=np.array([0.0, 1.0, 0.0, 0.0]),
+            decision_mask=np.array([True, True, False, False]),
+        )
+    )
+
+    np.testing.assert_allclose(realized_discounted_hazard(rows), [0.25, 0.5, 0.0, 0.0])
 
 
 def test_ttc_dtc_rule_alerts_on_hazard_entry_and_rearms_after_safe_ttc():
@@ -218,107 +170,80 @@ def test_analyze_trace_bootstrap_intervals_are_seeded_and_bracket_the_estimate()
     assert first_rate["recall_ci"][0] <= first_rate["recall"] <= first_rate["recall_ci"][1]
 
 
-def test_analyze_trace_reports_alert_coverage_while_hazards_are_active():
-    report = analyze_trace(
-        {
-            "prediction": np.array([0.9, 0.8, 0.2, 0.1]),
-            "safety_cost": np.array([0.0, 1.0, 0.0, 0.0]),
-            "active_hazard": np.array([0.0, 1.0, 1.0, 0.0]),
-            "agent_id": np.zeros(4, dtype=np.int32),
-            "step_index": np.arange(4),
-            "terminal": np.array([False, False, False, True]),
-            "truncation": np.zeros(4, dtype=bool),
-            "ttc_seconds": np.full(4, 4.0),
-            "clearance_meters": np.ones(4),
-            "close_conflict": np.array([0.0, 1.0, 0.0, 0.0]),
-        },
-        dt_seconds=1.0,
-        alert_rate=0.5,
-    )
+def test_analyze_trace_reports_calibration_bins():
+    report = analyze_trace(_scored_trace(), warning_horizons_seconds=(1.0,), alert_rates=(0.25,), bootstrap_count=10)
 
-    active_hazard = report["active_hazard"]
-    assert active_hazard["current_alert_coverage"] == {
-        "alert_count": 2,
-        "alert_rate": 0.5,
-        "alert_precision": 0.5,
-        "alert_recall": 0.5,
+    bins = report["safety_value_calibration"]
+    assert sum(calibration_bin["row_count"] for calibration_bin in bins) == report["decision_transition_count"]
+    assert bins[-1]["mean_prediction"] == pytest.approx(0.9)
+
+
+def test_analyze_trace_rejects_traces_without_dt():
+    trace = _scored_trace()
+    trace.pop("dt_seconds")
+
+    with pytest.raises(ValueError, match="dt_seconds"):
+        analyze_trace(trace)
+
+
+def test_calibrated_threshold_is_fit_on_leading_scenes_and_tested_on_the_rest():
+    calibration = {
+        "scenario_count": 1,
+        "scenario_length_steps": 10,
+        "agents_per_worker": 1,
+        "worker_count": 1,
+        "alert_rate": 0.4,
     }
-    assert active_hazard["future_hazard_ranking"]["positive_rate"] == 0.75
 
-
-def test_fixed_threshold_calibration_uses_complete_reconstructed_scenes():
-    agent_ids = np.tile(np.arange(4), 4)
-    step_indices = np.repeat(np.arange(4), 4)
-    scenario_ids = reconstruct_scenario_ids(agent_ids, step_indices, 2, 2, 2)
-    np.testing.assert_array_equal(scenario_ids, np.repeat([0, 1, 0, 1, 2, 3, 2, 3], 2))
-
-    prediction_by_scenario = np.array([0.1, 0.2, 0.3, 0.4])
-    report = calibrate_active_hazard_threshold(
-        {
-            "prediction": prediction_by_scenario[scenario_ids],
-            "active_hazard": scenario_ids == 2,
-            "close_conflict": np.zeros(16),
-            "agent_id": agent_ids,
-            "step_index": step_indices,
-            "terminal": np.isin(step_indices, [1, 3]),
-            "truncation": np.zeros(16, dtype=bool),
-        },
-        dt_seconds=1.0,
-        scenario_length_steps=2,
-        agents_per_worker=2,
-        num_workers=2,
-        calibration_scenario_count=2,
-        calibration_alert_rate=0.25,
-    )
-
-    assert report["threshold"] == 0.2
-    assert report["calibration"] == {
-        "scenario_count": 2,
-        "transition_count": 8,
-        "target_alert_rate": 0.25,
-        "actual_alert_rate": 0.5,
-    }
-    assert report["test"]["scenario_count"] == 2
-    assert report["test"]["alert_rate"] == 1.0
-
-
-def test_fixed_threshold_evaluation_does_not_re_rank_trace_scores():
-    report = evaluate_active_hazard_threshold(
-        {
-            "prediction": np.array([0.2, 0.4, 0.6, 0.8]),
-            "active_hazard": np.array([0.0, 0.0, 1.0, 1.0]),
-            "close_conflict": np.array([0.0, 0.0, 1.0, 0.0]),
-            "agent_id": np.zeros(4, dtype=np.int32),
-            "step_index": np.arange(4),
-            "terminal": np.array([False, False, False, True]),
-            "truncation": np.zeros(4, dtype=bool),
-        },
-        dt_seconds=1.0,
-        threshold=0.5,
-    )
-
-    assert report["threshold"] == 0.5
-    assert report["alert_rate"] == 0.5
-    assert report["current_active_hazard"]["alert_recall"] == 1.0
-
-
-def test_analyze_trace_excludes_held_truncated_rows_from_alert_ranking():
     report = analyze_trace(
-        {
-            "prediction": np.array([0.1, 0.9, 100.0, 100.0]),
-            "safety_cost": np.zeros(4),
-            "active_hazard": np.array([0.0, 1.0, 0.0, 0.0]),
-            "agent_id": np.zeros(4, dtype=np.int32),
-            "step_index": np.arange(4),
-            "terminal": np.array([False, False, False, False]),
-            "truncation": np.array([False, False, True, True]),
-            "ttc_seconds": np.full(4, 4.0),
-            "clearance_meters": np.ones(4),
-            "close_conflict": np.zeros(4),
-        },
-        dt_seconds=1.0,
-        alert_rate=0.5,
+        _scored_trace(), warning_horizons_seconds=(2.0,), bootstrap_count=10, calibration=calibration
     )
 
-    assert report["transition_count"] == 2
-    assert report["active_hazard"]["current_alert_coverage"]["alert_recall"] == 1.0
+    calibrated = report["fixed_threshold_calibration"]
+    assert calibrated["test_scenario_count"] == 1
+    assert calibrated["test"]["threshold"] == pytest.approx(0.9)
+    assert calibrated["test"]["decision_transition_count"] == 5
+    test_collision = calibrated["test"]["events"]["collision"]["2.0"]
+    assert test_collision["event_count"] == 1
+    assert test_collision["alert_rate"] == pytest.approx(0.4)
+    assert test_collision["event_warning_recall"] == 1.0
+
+
+def test_frozen_threshold_is_applied_without_re_ranking():
+    report = analyze_trace(_scored_trace(), warning_horizons_seconds=(2.0,), bootstrap_count=10, risk_threshold=0.5)
+
+    collision = report["fixed_threshold_evaluation"]["events"]["collision"]["2.0"]
+    assert collision["alert_rate"] == pytest.approx(0.4)
+    assert collision["event_warning_recall"] == 1.0
+
+
+def test_threshold_options_are_exclusive_and_scenes_must_be_contiguous():
+    with pytest.raises(ValueError, match="cannot be combined"):
+        analyze_trace(_scored_trace(), risk_threshold=0.5, calibration={})
+    with pytest.raises(ValueError, match="contiguous"):
+        reconstruct_scenario_ids(np.array([0, 0]), np.array([0, 25]), 10, 1, 1)
+
+
+def test_action_q_diagnostics_summarize_policy_and_shadow_choices():
+    row_count = 4
+    trace = _trace(
+        row_count,
+        decision_mask=np.array([True, True, True, False]),
+        action_cost=np.array([0.4, 0.1, 0.3, 0.9]),
+        policy_action=np.array([2, 0, 1, 1]),
+        lowest_cost_action=np.array([1, 0, 1, 0]),
+        policy_action_cost_rank=np.array([3, 1, 1, 5]),
+        policy_action_excess_cost=np.array([0.3, 0.0, 0.0, 0.8]),
+        shadow_action=np.array([1, 0, 1, 0]),
+        shadow_cost=np.array([0.1, 0.1, 0.3, 0.1]),
+        shadow_candidate_probability=np.full((row_count, 3), 0.25),
+    )
+
+    report = action_q_diagnostics(TraceRows(trace))
+
+    assert report["decision_transition_count"] == 3
+    assert report["policy_takes_lowest_cost_fraction"] == pytest.approx(2 / 3)
+    assert report["shadow_override_fraction"] == pytest.approx(1 / 3)
+    assert report["mean_shadow_cost_reduction"] == pytest.approx(0.1)
+    assert report["mean_shadow_candidate_probability_mass"] == pytest.approx(0.75)
+    assert action_q_diagnostics(TraceRows(_trace(row_count))) == {"available": False}

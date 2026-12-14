@@ -139,6 +139,134 @@ def fixed_alert_mask(scores, alert_rate):
     return alert_mask, float(scores[ranked_indices[alert_count - 1]])
 
 
+def reconstruct_scenario_ids(agent_ids, step_indices, scenario_length_steps, agents_per_worker, num_workers):
+    """Recover scene IDs from a fixed-length, batched self-play trace."""
+    if scenario_length_steps < 1:
+        raise ValueError("scenario_length_steps must be positive")
+    if agents_per_worker < 1:
+        raise ValueError("agents_per_worker must be positive")
+    if num_workers < 1:
+        raise ValueError("num_workers must be positive")
+
+    agent_ids = np.asarray(agent_ids)
+    step_indices = np.asarray(step_indices)
+    if len(agent_ids) != len(step_indices):
+        raise ValueError("agent_ids and step_indices must have the same length")
+    total_agents = agents_per_worker * num_workers
+    if np.any(agent_ids < 0) or np.any(agent_ids >= total_agents):
+        raise ValueError(f"trace agent IDs must be in [0, {total_agents}) for the supplied worker layout")
+    if np.any(step_indices < 0):
+        raise ValueError("trace step indices must be non-negative")
+
+    batch_indices = step_indices // scenario_length_steps
+    worker_indices = agent_ids // agents_per_worker
+    scenario_ids = batch_indices * num_workers + worker_indices
+    expected_scenario_ids = np.arange(scenario_ids.max() + 1, dtype=scenario_ids.dtype)
+    if not np.array_equal(np.unique(scenario_ids), expected_scenario_ids):
+        raise ValueError("trace does not contain a contiguous sequence of scenes for the supplied worker layout")
+    return scenario_ids
+
+
+def evaluate_active_hazard_threshold(trace, dt_seconds, threshold, horizon_seconds=1.5):
+    """Evaluate one fixed, causal critic threshold on an independent trace."""
+    if dt_seconds <= 0.0:
+        raise ValueError("dt_seconds must be positive")
+    if horizon_seconds <= 0.0:
+        raise ValueError("horizon_seconds must be positive")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite")
+    required_keys = ("prediction", "active_hazard", "close_conflict", "agent_id", "step_index", "terminal", "truncation")
+    missing_keys = [key for key in required_keys if key not in trace]
+    if missing_keys:
+        raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
+
+    predictions = np.asarray(trace["prediction"], dtype=np.float64)
+    if not np.isfinite(predictions).all():
+        raise ValueError("trace predictions must be finite")
+    agent_ids = np.asarray(trace["agent_id"])
+    step_indices = np.asarray(trace["step_index"])
+    terminals = np.asarray(trace["terminal"])
+    truncations = np.asarray(trace["truncation"])
+    active_hazards = np.asarray(trace["active_hazard"]) > 0.0
+    close_conflicts = np.asarray(trace["close_conflict"]) > 0.0
+    alert_mask = predictions >= threshold
+    horizon_steps = math.ceil(horizon_seconds / dt_seconds)
+    future_active_hazards = future_safety_labels(
+        active_hazards, agent_ids, step_indices, terminals, truncations, horizon_steps
+    )
+    close_conflict_warning_metrics = warning_metrics_for_events(
+        close_conflicts, agent_ids, step_indices, terminals, truncations, alert_mask, horizon_steps
+    )
+    return {
+        "threshold": float(threshold),
+        "horizon_seconds": horizon_seconds,
+        "horizon_steps": horizon_steps,
+        "transition_count": len(predictions),
+        "alert_rate": float(alert_mask.mean()),
+        "current_active_hazard": alert_metrics(active_hazards, alert_mask),
+        "future_active_hazard": alert_metrics(future_active_hazards, alert_mask),
+        "close_conflict_entries": close_conflict_warning_metrics,
+    }
+
+
+def calibrate_active_hazard_threshold(
+    trace,
+    dt_seconds,
+    scenario_length_steps,
+    agents_per_worker,
+    num_workers,
+    calibration_scenario_count,
+    calibration_alert_rate=0.05,
+    horizon_seconds=1.5,
+):
+    """Fit a fixed score threshold on complete scenes and evaluate it on later scenes."""
+    if not 0.0 < calibration_alert_rate <= 1.0:
+        raise ValueError("calibration_alert_rate must be in (0, 1]")
+    required_keys = ("prediction", "active_hazard", "close_conflict", "agent_id", "step_index", "terminal", "truncation")
+    missing_keys = [key for key in required_keys if key not in trace]
+    if missing_keys:
+        raise ValueError(f"trace is missing keys: {', '.join(missing_keys)}")
+
+    predictions = np.asarray(trace["prediction"], dtype=np.float64)
+    if not np.isfinite(predictions).all():
+        raise ValueError("trace predictions must be finite")
+    agent_ids = np.asarray(trace["agent_id"])
+    step_indices = np.asarray(trace["step_index"])
+    terminals = np.asarray(trace["terminal"])
+    truncations = np.asarray(trace["truncation"])
+    active_hazards = np.asarray(trace["active_hazard"]) > 0.0
+    close_conflicts = np.asarray(trace["close_conflict"]) > 0.0
+    scenario_ids = reconstruct_scenario_ids(
+        agent_ids, step_indices, scenario_length_steps, agents_per_worker, num_workers
+    )
+    scenario_count = int(scenario_ids.max()) + 1
+    if not 0 < calibration_scenario_count < scenario_count:
+        raise ValueError(f"calibration_scenario_count must be in [1, {scenario_count - 1}]")
+
+    calibration_mask = scenario_ids < calibration_scenario_count
+    calibration_predictions = predictions[calibration_mask]
+    threshold_idx = math.ceil((1.0 - calibration_alert_rate) * len(calibration_predictions)) - 1
+    threshold = float(np.sort(calibration_predictions)[threshold_idx])
+    calibration_alert_mask = calibration_predictions >= threshold
+
+    test_mask = ~calibration_mask
+    test_trace = {key: np.asarray(trace[key])[test_mask] for key in required_keys}
+    test_metrics = evaluate_active_hazard_threshold(test_trace, dt_seconds, threshold, horizon_seconds)
+    return {
+        "threshold": threshold,
+        "calibration": {
+            "scenario_count": calibration_scenario_count,
+            "transition_count": int(calibration_mask.sum()),
+            "target_alert_rate": calibration_alert_rate,
+            "actual_alert_rate": float(calibration_alert_mask.mean()),
+        },
+        "test": {
+            "scenario_count": scenario_count - calibration_scenario_count,
+            **test_metrics,
+        },
+    }
+
+
 def ttc_dtc_hazard_entry_alerts(ttc_seconds, clearance_meters, agent_ids, step_indices, terminals, truncations):
     """Mirror the simulator's one-alert-per-close-conflict TTC/DTC state machine."""
     alerts = np.zeros(len(ttc_seconds), dtype=np.bool_)

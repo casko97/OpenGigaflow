@@ -85,11 +85,10 @@ def test_ewma_threshold_tightens_below_the_forecast_down_to_its_floor():
 
 
 def test_combined_advantage_weighs_standardized_terms_by_lambda():
-    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(lambda_initial=3.0))
     masks = torch.tensor([[True, True, True, False]])
     task = torch.tensor([[1.0, 2.0, 3.0, 99.0]])
     risk = torch.tensor([[0.3, 0.1, 0.2, 99.0]])
-    combined = lagrangian.combine_advantages(task, risk, masks)
+    combined = risk_learning.combine_advantages(task, [(3.0, risk)], masks)
     task_standardized = torch.tensor([-1.0, 0.0, 1.0]) / math.sqrt(2.0 / 3.0)
     risk_standardized = torch.tensor([1.0, -1.0, 0.0]) / math.sqrt(2.0 / 3.0)
     expected = (task_standardized - 3.0 * risk_standardized) / 4.0
@@ -157,8 +156,66 @@ def test_ewaf_weights_never_drop_below_the_floor_before_normalizing():
     assert lagrangian.ewaf_adapt_weight >= 0.01 / (1.0 + 0.01)
 
 
-def test_collision_rate_counts_latent_events_per_episode_end():
-    latent = torch.tensor([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
-    terminals = torch.tensor([[False, True, False, False], [False, False, False, True]])
-    assert risk_learning.distributed_collision_rate(latent, terminals) == 0.5
-    assert risk_learning.distributed_collision_rate(latent, torch.zeros_like(terminals)) == 0.0
+def test_combined_advantage_subtracts_each_risk_term_by_its_own_lambda():
+    masks = torch.tensor([[True, True, True]])
+    task = torch.tensor([[1.0, 2.0, 3.0]])
+    near_miss = torch.tensor([[0.3, 0.1, 0.2]])
+    crash = torch.tensor([[0.0, 0.0, 1.0]])
+    combined = risk_learning.combine_advantages(task, [(0.5, near_miss), (2.0, crash)], masks)
+    standardized = [risk_learning.distributed_standardize(values, masks) for values in (task, near_miss, crash)]
+    expected = (standardized[0] - 0.5 * standardized[1] - 2.0 * standardized[2]) / 3.5
+    torch.testing.assert_close(combined, expected)
+
+
+def test_collision_rate_counts_each_agent_episode_once():
+    # agent 0 crashes at step 1 and repeats its terminal until the scenario ends; agent 1 survives to the end
+    # agent 2 crashes but never decides (a blind partner or phantom braker)
+    latent = torch.tensor([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]])
+    terminals = torch.tensor([[False, True, True, True], [False, False, False, True], [False, True, True, True]])
+    masks = torch.tensor([[True, False, False, False], [True, True, True, False], [False, False, False, False]])
+    assert risk_learning.distributed_collision_rate(latent, terminals, masks) == 0.5
+    assert risk_learning.distributed_collision_rate(latent * 0.0, torch.zeros_like(terminals), masks) is None
+
+
+def crash_config(**overrides):
+    config = {
+        "enabled": True,
+        "rate_limit": 0.05,
+        "tightening": None,
+        "forecast_alpha": 0.5,
+        "lambda_initial": 0.1,
+        "lambda_learning_rate": 0.1,
+        "lambda_max": None,
+    }
+    config.update(overrides)
+    return config
+
+
+def test_crash_lambda_follows_the_fixed_rate_limit():
+    crash = risk_learning.CrashLagrangian(crash_config())
+    crash.update(0.075)
+    assert math.isclose(crash.multiplier, 0.1 + 0.1 * 0.5, rel_tol=1e-9)
+    crash.update(0.025)
+    assert math.isclose(crash.multiplier, 0.1, rel_tol=1e-9)
+    assert crash.limit == 0.05
+
+
+def test_crash_limit_only_tightens_down_to_its_rate_limit():
+    crash = risk_learning.CrashLagrangian(crash_config(tightening=0.1))
+    crash.update(0.4)
+    assert math.isclose(crash.limit, 0.9 * 0.4, rel_tol=1e-9)
+    crash.update(0.2)
+    assert math.isclose(crash.limit, 0.9 * 0.3, rel_tol=1e-9)
+    crash.update(0.9)
+    assert math.isclose(crash.limit, 0.9 * 0.3, rel_tol=1e-9)
+    for _ in range(50):
+        crash.update(0.0)
+    assert crash.limit == 0.05
+
+
+def test_crash_state_round_trips():
+    crash = risk_learning.CrashLagrangian(crash_config(tightening=0.1))
+    crash.update(0.4)
+    restored = risk_learning.CrashLagrangian(crash_config(tightening=0.1))
+    restored.load_state_dict(crash.state_dict())
+    assert restored.state_dict() == crash.state_dict()

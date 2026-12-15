@@ -105,14 +105,16 @@ def distributed_rate_per_decision(values, masks):
     return totals[0] / totals[1]
 
 
-def distributed_collision_rate(latent_costs, terminals):
-    """Latent events per episode end over the rollout, capped at 1."""
-    totals = torch.stack([latent_costs.sum().double(), terminals.sum().double()])
+def distributed_collision_rate(latent_costs, terminals, masks):
+    """Share of the agent episodes ending in the rollout that end in a latent event; None when none ends."""
+    # a stopped agent repeats its terminal every step, so only the one right after a decision is an episode end
+    episode_ends = terminals[:, 1:] & masks[:, :-1]
+    totals = torch.stack([(latent_costs[:, 1:] * episode_ends).sum().double(), episode_ends.sum().double()])
     if torch.distributed.is_initialized():
         torch.distributed.all_reduce(totals, op=torch.distributed.ReduceOp.SUM)
     if totals[1].item() == 0:
-        return 0.0
-    return min(1.0, (totals[0] / totals[1]).item())
+        return None
+    return (totals[0] / totals[1]).item()
 
 
 def distributed_standardize(values, masks):
@@ -166,6 +168,21 @@ class RiskHistory:
                 flat_embeddings[start:end] = critic.embed(flat_observations[start:end].float()).float()
 
 
+def step_multiplier(multiplier, learning_rate, measured, limit, multiplier_max):
+    relative_gap = min((measured - limit) / limit, MAX_RELATIVE_RISK_GAP)
+    return min(max(multiplier + learning_rate * relative_gap, 0.0), multiplier_max)
+
+
+def combine_advantages(task_advantages, risk_terms, masks):
+    """(A_task - sum lambda * A_risk) / (1 + sum lambda), each standardized on its own, so each lambda is unitless."""
+    combined = distributed_standardize(task_advantages, masks)
+    total_weight = 1.0
+    for multiplier, risk_advantages in risk_terms:
+        combined = combined - multiplier * distributed_standardize(risk_advantages, masks)
+        total_weight += multiplier
+    return (combined / total_weight).masked_fill(~masks, 0.0)
+
+
 class RiskLagrangian:
     """lambda >= 0, raised while the measured risk exceeds the fixed, EWMA or EWAF threshold and lowered below it."""
 
@@ -197,8 +214,9 @@ class RiskLagrangian:
 
     def update(self, measured_risk, collision_rate):
         threshold = self.threshold()
-        relative_gap = min((measured_risk - threshold) / threshold, MAX_RELATIVE_RISK_GAP)
-        self.multiplier = min(max(self.multiplier + self.lambda_learning_rate * relative_gap, 0.0), self.lambda_max)
+        self.multiplier = step_multiplier(
+            self.multiplier, self.lambda_learning_rate, measured_risk, threshold, self.lambda_max
+        )
         stats = {"risk_lambda": self.multiplier, "risk_threshold": threshold}
         if self.threshold_mode == THRESHOLD_MODE_EWMA:
             self._update_ewma(measured_risk)
@@ -228,13 +246,6 @@ class RiskLagrangian:
         self.ewaf_keep_weight = keep_weight / weight_total
         self.ewaf_threshold = max(self.min_cost_limit, self.ewaf_threshold + self.ewaf_adapt_weight * risk_change)
 
-    def combine_advantages(self, task_advantages, risk_advantages, masks):
-        """(A_task - lambda * A_risk) / (1 + lambda) over separately standardized advantages, so lambda is unitless."""
-        multiplier = self.multiplier
-        task_advantages = distributed_standardize(task_advantages, masks)
-        risk_advantages = distributed_standardize(risk_advantages, masks)
-        return ((task_advantages - multiplier * risk_advantages) / (1.0 + multiplier)).masked_fill(~masks, 0.0)
-
     def state_dict(self):
         return {
             "multiplier": self.multiplier,
@@ -252,6 +263,44 @@ class RiskLagrangian:
         self.ewaf_keep_weight = state["ewaf_keep_weight"]
         self.ewaf_adapt_weight = state["ewaf_adapt_weight"]
         self.previous_measured_risk = state["previous_measured_risk"]
+
+
+class CrashLagrangian:
+    """lambda on the share of agent episodes ending in a crash; its limit only tightens, down to rate_limit."""
+
+    def __init__(self, crash_config):
+        self.rate_limit = crash_config["rate_limit"]
+        self.tightening = crash_config["tightening"]
+        self.forecast_alpha = crash_config["forecast_alpha"]
+        self.lambda_learning_rate = crash_config["lambda_learning_rate"]
+        self.lambda_max = math.inf if crash_config["lambda_max"] is None else crash_config["lambda_max"]
+        self.multiplier = crash_config["lambda_initial"]
+        self.rate_forecast = None
+        self.limit = self.rate_limit if self.tightening is None else 1.0
+
+    def stats(self):
+        return {"risk_crash_lambda": self.multiplier, "risk_crash_limit": self.limit}
+
+    def update(self, crash_rate):
+        if self.tightening is not None:
+            self._tighten_limit(crash_rate)
+        self.multiplier = step_multiplier(
+            self.multiplier, self.lambda_learning_rate, crash_rate, self.limit, self.lambda_max
+        )
+
+    def _tighten_limit(self, crash_rate):
+        if self.rate_forecast is None:
+            self.rate_forecast = crash_rate
+        self.rate_forecast += self.forecast_alpha * (crash_rate - self.rate_forecast)
+        self.limit = max(self.rate_limit, min(self.limit, (1.0 - self.tightening) * self.rate_forecast))
+
+    def state_dict(self):
+        return {"multiplier": self.multiplier, "rate_forecast": self.rate_forecast, "limit": self.limit}
+
+    def load_state_dict(self, state):
+        self.multiplier = state["multiplier"]
+        self.rate_forecast = state["rate_forecast"]
+        self.limit = state["limit"]
 
 
 class RiskLearner:
@@ -307,6 +356,9 @@ class RiskLearner:
         self.lagrangian = None
         if risk_config["lagrangian"]["enabled"]:
             self.lagrangian = RiskLagrangian(risk_config["lagrangian"])
+        self.crash_lagrangian = None
+        if risk_config["lagrangian"]["enabled"] and risk_config["lagrangian"]["crash"]["enabled"]:
+            self.crash_lagrangian = CrashLagrangian(risk_config["lagrangian"]["crash"])
         if torch.distributed.is_initialized():
             for parameter in critic.parameters():
                 torch.distributed.broadcast(parameter.data, src=0)
@@ -334,7 +386,7 @@ class RiskLearner:
             self.history.push(agents, observations, embeddings, episode_ended)
 
     def update(self, observations, actions, terminals, masks, lagrangian_active=True):
-        """Fit the critic and step an active Lagrangian; returns (its combined risk advantages or None, stats)."""
+        """Fit the critic and step an active Lagrangian; returns (its [(lambda, risk advantages)] or None, stats)."""
         advantages, returns = compute_risk_returns(
             self.component_values, self.scaled_costs, terminals, masks, self.discounts, self.gae_lambda
         )
@@ -349,16 +401,30 @@ class RiskLearner:
         if not lagrangian_active:
             stats["risk_lambda"] = self.lagrangian.multiplier
             stats["risk_threshold"] = self.lagrangian.threshold()
+            if self.crash_lagrangian is not None:
+                stats.update(self.crash_lagrangian.stats())
             return None, stats
-        collision_rate = distributed_collision_rate(self.costs[:, :, binding.RISK_LATENT_IDX], terminals)
-        stats["risk_collision_rate"] = collision_rate
-        stats.update(self.lagrangian.update(measured_risk, collision_rate))
+        collision_rate = distributed_collision_rate(self.costs[:, :, binding.RISK_LATENT_IDX], terminals, masks)
+        if collision_rate is not None:
+            stats["risk_collision_rate"] = collision_rate
+        if self.crash_lagrangian is not None:
+            return self._separate_risk_terms(advantages, returns, masks, collision_rate, stats), stats
+        stats.update(self.lagrangian.update(measured_risk, collision_rate or 0.0))
         risk_advantages = (advantages * self.component_weights).sum(dim=2)
         stats["risk_advantage_abs_mean"] = distributed_masked_mean(risk_advantages.abs(), masks).item()
-        return risk_advantages, stats
+        return [(self.lagrangian.multiplier, risk_advantages)], stats
 
-    def combine_advantages(self, task_advantages, risk_advantages, masks):
-        return self.lagrangian.combine_advantages(task_advantages, risk_advantages, masks)
+    def _separate_risk_terms(self, advantages, returns, masks, collision_rate, stats):
+        near_miss_risk = distributed_masked_mean(returns[:, :, binding.RISK_TRANSIENT_IDX], masks).item()
+        stats["risk_near_miss_estimate"] = near_miss_risk
+        stats.update(self.lagrangian.update(near_miss_risk, collision_rate or 0.0))
+        if collision_rate is not None:
+            self.crash_lagrangian.update(collision_rate)
+        stats.update(self.crash_lagrangian.stats())
+        return [
+            (self.lagrangian.multiplier, advantages[:, :, binding.RISK_TRANSIENT_IDX]),
+            (self.crash_lagrangian.multiplier, advantages[:, :, binding.RISK_LATENT_IDX]),
+        ]
 
     def _average_gradients_across_ranks(self):
         if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
@@ -425,6 +491,8 @@ class RiskLearner:
         }
         if self.lagrangian is not None:
             state["lagrangian"] = self.lagrangian.state_dict()
+        if self.crash_lagrangian is not None:
+            state["crash_lagrangian"] = self.crash_lagrangian.state_dict()
         return state
 
     def load_state_dict(self, state):
@@ -432,7 +500,11 @@ class RiskLearner:
             raise ValueError(f"risk state is not version {RISK_STATE_VERSION}")
         if (self.lagrangian is None) != ("lagrangian" not in state):
             raise ValueError("risk.lagrangian.enabled does not match the resumed run's risk state")
+        if (self.crash_lagrangian is None) != ("crash_lagrangian" not in state):
+            raise ValueError("risk.lagrangian.crash.enabled does not match the resumed run's risk state")
         self.critic.load_state_dict(state["critic"])
         self.optimizer.load_state_dict(state["optimizer"])
         if self.lagrangian is not None:
             self.lagrangian.load_state_dict(state["lagrangian"])
+        if self.crash_lagrangian is not None:
+            self.crash_lagrangian.load_state_dict(state["crash_lagrangian"])

@@ -311,6 +311,18 @@ risk:
     # Multiplies both decay exponents; below 1 slows the lock-in (Dual-SAC updates per episode, this per rollout)
     ewaf_decay_scale: 1.0
     min_cost_limit: 0.001
+    # Crashes get their own lambda and limit; the settings above then bound the transient (near-miss) risk alone
+    crash:
+      enabled: false
+      # Share of agent episodes ending in a collision or offroad
+      rate_limit: 0.06
+      # null: the limit is rate_limit. Else it starts at the measured rate and only falls, to
+      # (1 - tightening) * EWMA(forecast_alpha) of that rate, until it reaches rate_limit
+      tightening: null
+      forecast_alpha: 0.1
+      lambda_initial: 0.1
+      lambda_learning_rate: 0.05
+      lambda_max: null
 train:
   seed: 42
   # Filename of the final model copy written into train.data_dir when training ends.

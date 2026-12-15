@@ -110,6 +110,21 @@ def test_warmup_trains_only_the_critics_and_a_relaunch_resumes(tmp_path, initial
     assert joint["risk_state"]["lagrangian"]["multiplier"] != LAMBDA_INITIAL
 
 
+def test_separate_crash_lambda_waits_for_the_warmup_and_resumes(tmp_path, initial_policy_path):
+    run_dir = tmp_path / "run"
+    states = []
+    for stop_after_epochs in (WARMUP_EPOCHS, 1, 1):
+        args = warmup_config(run_dir, initial_policy_path, stop_after_epochs, risk_enabled=True)
+        args["risk"]["lagrangian"]["crash"].update({"enabled": True, "lambda_initial": LAMBDA_INITIAL})
+        states.append(train_and_load_state(args)["risk_state"]["crash_lagrangian"])
+    assert states[0]["multiplier"] == LAMBDA_INITIAL
+    assert states[1]["multiplier"] != LAMBDA_INITIAL
+    assert (
+        abs(states[2]["multiplier"] - states[1]["multiplier"])
+        <= args["risk"]["lagrangian"]["crash"]["lambda_learning_rate"]
+    )
+
+
 def test_risk_does_not_change_the_warmed_up_policy_and_value_network(tmp_path, initial_policy_path, monkeypatch):
     build_risk_critic = rl.risk_learning.build_risk_critic
 

@@ -431,6 +431,17 @@ class RiskTransientCost(Enum):
 
 
 @dataclass
+class CrashLagrangianConfig:
+    enabled: bool = False
+    rate_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.06)
+    tightening: float | None = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, None)
+    forecast_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.1)
+    lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.1)
+    lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.05)
+    lambda_max: float | None = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, None)
+
+
+@dataclass
 class RiskLagrangianConfig:
     enabled: bool = False
     lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
@@ -445,6 +456,7 @@ class RiskLagrangianConfig:
     ewaf_weight_floor: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.01)
     ewaf_decay_scale: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
     min_cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.001)
+    crash: CrashLagrangianConfig = field(default_factory=CrashLagrangianConfig)
 
 
 @dataclass
@@ -704,6 +716,17 @@ def _validate_risk_config(config, context):
         _raise_config_error(context, "risk.lagrangian.ewma_catchup_alpha", "must be at least ewma_alpha")
     if lagrangian["ewaf_weight_floor"] >= 0.5:
         _raise_config_error(context, "risk.lagrangian.ewaf_weight_floor", "must be below 0.5")
+    crash = lagrangian["crash"]
+    if crash["enabled"] and not lagrangian["enabled"]:
+        _raise_config_error(context, "risk.lagrangian.crash.enabled", "requires risk.lagrangian.enabled")
+    if crash["rate_limit"] >= 1.0:
+        _raise_config_error(context, "risk.lagrangian.crash.rate_limit", "must be below 1")
+    if crash["tightening"] is not None and crash["tightening"] >= 1.0:
+        _raise_config_error(context, "risk.lagrangian.crash.tightening", "must be below 1")
+    if crash["lambda_max"] is not None and crash["lambda_initial"] > crash["lambda_max"]:
+        _raise_config_error(
+            context, "risk.lagrangian.crash.lambda_initial", "must not exceed risk.lagrangian.crash.lambda_max"
+        )
     if risk["ttc_warning_seconds"] < risk["ttc_threshold_seconds"]:
         _raise_config_error(context, "risk.ttc_warning_seconds", "must be at least risk.ttc_threshold_seconds")
     if lagrangian["enabled"] and not risk["enabled"]:

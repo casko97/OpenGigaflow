@@ -458,9 +458,9 @@ class PPOTrainer:
         profile("train", epoch)
         profile("train_misc", epoch, nest=True)
         losses = defaultdict(float)
-        risk_advantages = None
+        risk_terms = None
         if self.risk_learner is not None:
-            risk_advantages, risk_stats = self.risk_learner.update(
+            risk_terms, risk_stats = self.risk_learner.update(
                 self.observations,
                 self.actions,
                 self.terminals,
@@ -468,7 +468,7 @@ class PPOTrainer:
                 lagrangian_active=epoch >= config["policy_warmup_epochs"],
             )
             losses.update(risk_stats)
-        self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch, risk_advantages)
+        self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch, risk_terms)
 
         profile("train_misc", epoch)
         if config["anneal_lr"]:
@@ -586,13 +586,13 @@ class PPOTrainer:
         advantages = advantages.masked_fill(~masks, 0.0)
         return advantages, advantages + self.values, masks
 
-    def _train_ppo_transition(self, losses, profile, epoch, risk_advantages=None):
+    def _train_ppo_transition(self, losses, profile, epoch, risk_terms=None):
         config = self.config
         device = config["device"]
 
         advantages, returns, masks = self._compute_advantages()
-        if risk_advantages is not None:
-            advantages = self.risk_learner.combine_advantages(advantages, risk_advantages, masks)
+        if risk_terms is not None:
+            advantages = risk_learning.combine_advantages(advantages, risk_terms, masks)
 
         obs_shape = self.vecenv.single_observation_space.shape
         flat_obs = self.observations.reshape(-1, *obs_shape)

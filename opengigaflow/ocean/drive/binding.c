@@ -813,5 +813,8 @@ static void my_log(PyObject *dict, Drive *env, Log *log, float n) {
         assign_to_dict(dict, "comfort_score", log->comfort_score);
         assign_to_dict(dict, "multi_lane_time", log->multi_lane_time);
         assign_to_dict(dict, "multi_lane_score", log->multi_lane_score);
+        assign_to_dict(dict, "near_miss_count", log->near_miss_count);
+        assign_to_dict(dict, "near_miss_time_fraction", log->near_miss_time_fraction);
+        assign_to_dict(dict, "total_near_miss_count", log->near_miss_count * n);
     }
 }

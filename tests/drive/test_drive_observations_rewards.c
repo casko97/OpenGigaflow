@@ -170,6 +170,50 @@ static void init_risk_env(
     env->risk_proximity_distance_m = 4.0f;
 }
 
+static void step_near_miss(Drive *env, Agent agents[2], float lead_x, bool collided) {
+    agents[1].sim_x = lead_x;
+    agents[0].metrics_array[COLLISION_IDX] = collided ? 1.0f : 0.0f;
+    env->logs[0].episode_length += 1.0f;
+    compute_rewards(env, 0);
+}
+
+static int test_near_misses_merge_flicker_and_exclude_collisions(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+    float rewards[2] = {0};
+    Log logs[2];
+    memset(logs, 0, sizeof(logs));
+    const float near_x = 8.0f;
+    const float far_x = 40.0f;
+    init_risk_env(&env, agents, active, costs, near_x);
+    env.logs = logs;
+    env.rewards = rewards;
+    env.dt = 0.1f;
+    env.compute_eval_metrics = 1;
+    agents[0].near_miss_last_step = -1;
+
+    // a one-step gap continues the first near miss
+    step_near_miss(&env, agents, near_x, false);
+    step_near_miss(&env, agents, far_x, false);
+    step_near_miss(&env, agents, near_x, false);
+    EXPECT_NEAR(logs[0].near_miss_count, 1.0f, 1e-6f);
+    EXPECT_NEAR(logs[0].near_miss_step_count, 2.0f, 1e-6f);
+
+    for (int step = 0; step < 15; step++) {
+        step_near_miss(&env, agents, far_x, false);
+    }
+    EXPECT_NEAR(logs[0].near_miss_step_count, 2.0f, 1e-6f);
+    step_near_miss(&env, agents, near_x, false);
+    EXPECT_NEAR(logs[0].near_miss_count, 2.0f, 1e-6f);
+
+    step_near_miss(&env, agents, near_x, true);
+    EXPECT_NEAR(logs[0].near_miss_count, 2.0f, 1e-6f);
+    EXPECT_NEAR(logs[0].near_miss_step_count, 3.0f, 1e-6f);
+    return 0;
+}
+
 static int test_risk_costs_components(void) {
     Drive env;
     Agent agents[2];
@@ -625,6 +669,7 @@ int main(void) {
     RUN_TEST(test_observation_zero_fill_and_valid_counts);
     RUN_TEST(test_reward_terminal_components);
     RUN_TEST(test_reward_excludes_hazard_terms);
+    RUN_TEST(test_near_misses_merge_flicker_and_exclude_collisions);
     RUN_TEST(test_risk_costs_components);
     RUN_TEST(test_risk_graded_transient_cost);
     RUN_TEST(test_reward_goal_speed_gating);

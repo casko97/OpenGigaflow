@@ -356,6 +356,8 @@ static const int ROAD_OFFSETS[ROAD_QUERY_CELL_COUNT][2]
 #define MAX_STOPPED_SECONDS 60.0f
 
 #define METRIC_SCORE_WINDOW_SECONDS 10.0f
+#define NEAR_MISS_TTC_THRESHOLD_SECONDS 1.5f // fixed, so policies with different risk settings stay comparable
+#define NEAR_MISS_MERGE_SECONDS 1.0f         // a shorter gap continues the same near miss
 #define PROGRESS_REFERENCE_SPEED_MPS 10.0f
 #define VELOCITY_PROGRESS_MIN_SPEED_MPS 2.5f
 #define COMFORT_ACCEL_THRESHOLD_MPS2 3.0f

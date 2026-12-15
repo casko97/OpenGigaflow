@@ -70,6 +70,7 @@ struct Agent {
     float lane_curvature;         // 1/m at the closest segment of current lane, positive = left turn
     float lane_heading_error_rad; // agent heading minus lane heading, positive = agent points left of lane
     int comfort_violation_last_window_idx;
+    int near_miss_last_step; // -1 before the episode's first near miss
 
     float list_goal_x[MAX_GOALS];
     float list_goal_y[MAX_GOALS];

@@ -53,6 +53,9 @@ struct Log {
     float speed_violation_sum;
     float multi_lane_time;
     float multi_lane_score;
+    float near_miss_count;
+    float near_miss_step_count;
+    float near_miss_time_fraction;
     float total_distance_travelled;
     float total_infractions;
     float reward_collision;
@@ -466,6 +469,7 @@ static void reset_agent_state(Agent *agent) {
     agent->lane_curvature = 0.0f;
     agent->lane_heading_error_rad = 0.0f;
     agent->comfort_violation_last_window_idx = -1;
+    agent->near_miss_last_step = -1;
     agent->phantom_braking_counter = 0;
     agent->partner_blindness_counter = 0;
     agent->is_blind_partner = 0;
@@ -2092,6 +2096,8 @@ static void add_log(Drive *env) {
             episode_log.comfort_score += env->logs[i].comfort_score;
             episode_log.multi_lane_time += env->logs[i].multi_lane_time;
             episode_log.multi_lane_score += env->logs[i].multi_lane_score;
+            episode_log.near_miss_count += env->logs[i].near_miss_count;
+            episode_log.near_miss_time_fraction += env->logs[i].near_miss_step_count / safe_timestep;
 
             float wrong_dist = env->logs[i].wrong_way_distance;
             float direction_score = (wrong_dist <= 2.0f) ? 1.0f : (wrong_dist <= 6.0f) ? 0.5f : 0.0f;
@@ -4417,6 +4423,14 @@ static void compute_rewards(Drive *env, int i) {
         if (agent->metrics_array[COLLISION_IDX] > 0.0f) {
             agent->metrics_array[TTC_IDX] = 0.0f;
             agent->metrics_array[DISTANCE_TO_COLLISION_IDX] = 0.0f;
+        } else if (agent->metrics_array[TTC_IDX] < NEAR_MISS_TTC_THRESHOLD_SECONDS) {
+            int step = (int) agent_log->episode_length;
+            if (agent->near_miss_last_step == -1
+                || (step - agent->near_miss_last_step) * env->dt > NEAR_MISS_MERGE_SECONDS) {
+                agent_log->near_miss_count += 1.0f;
+            }
+            agent->near_miss_last_step = step;
+            agent_log->near_miss_step_count += 1.0f;
         }
 
         if (agent->metrics_array[COMFORT_VIOLATION_IDX] > 0.0f) {

@@ -6,7 +6,9 @@ import numpy as np
 EPISODE_COUNT_KEY = "n"
 DISTANCE_SUM_KEY = "total_distance_travelled_sum"
 INFRACTION_COUNT_KEY = "total_infraction_count"
-WINDOW_SUM_KEYS = (DISTANCE_SUM_KEY, INFRACTION_COUNT_KEY)
+NEAR_MISS_COUNT_KEY = "total_near_miss_count"
+METERS_PER_KILOMETER = 1000.0
+WINDOW_SUM_KEYS = (DISTANCE_SUM_KEY, INFRACTION_COUNT_KEY, NEAR_MISS_COUNT_KEY)
 EPISODE_SUM_KEYS = (EPISODE_COUNT_KEY, *WINDOW_SUM_KEYS)
 
 
@@ -47,6 +49,10 @@ def finalize_environment_metrics(metric_sums):
         reduced_metrics["distance_per_agent"] = total_distance[0] / max(agent_episode_count, 1.0)
         reduced_metrics["infractions_per_agent"] = total_infractions[0] / max(agent_episode_count, 1.0)
         reduced_metrics["avg_distance_per_infraction"] = total_distance[0] / max(total_infractions[0], 1.0)
+
+    total_near_misses = metric_sums.get(NEAR_MISS_COUNT_KEY)
+    if total_distance is not None and total_near_misses is not None and total_distance[0] > 0.0:
+        reduced_metrics["near_misses_per_km"] = total_near_misses[0] / (total_distance[0] / METERS_PER_KILOMETER)
 
     return reduced_metrics
 

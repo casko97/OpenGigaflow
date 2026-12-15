@@ -38,3 +38,13 @@ def test_array_values_count_each_element():
     sums = {}
     accumulate_environment_metric(sums, "score", np.array([1.0, 3.0]), 2.0)
     assert finalize_environment_metrics(sums)["score"] == 2.0
+
+
+def test_near_misses_per_km_pools_episodes_by_distance():
+    metric_sums = {}
+    for near_misses, distance_meters in ((6.0, 1000.0), (0.0, 2000.0)):
+        accumulate_environment_metric(metric_sums, "total_near_miss_count", near_misses, 1.0)
+        accumulate_environment_metric(metric_sums, "total_distance_travelled_sum", distance_meters, 1.0)
+    metrics = finalize_environment_metrics(metric_sums)
+    assert metrics["near_misses_per_km"] == 2.0
+    assert "total_near_miss_count" not in metrics

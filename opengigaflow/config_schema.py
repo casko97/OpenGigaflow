@@ -435,6 +435,7 @@ class RiskLagrangianConfig:
     enabled: bool = False
     lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
     lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.03)
+    lambda_max: float | None = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, None)
     threshold_mode: RiskThresholdMode = RiskThresholdMode.fixed
     cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.005)
     ewma_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.05)
@@ -695,6 +696,8 @@ def _validate_risk_config(config, context):
         _raise_config_error(context, "risk.tcn_channels", "must be a non-empty list of positive integers")
     if risk["latent_weight"] + risk["transient_weight"] <= 0.0:
         _raise_config_error(context, "risk.latent_weight", "and risk.transient_weight must not both be 0")
+    if lagrangian["lambda_max"] is not None and lagrangian["lambda_initial"] > lagrangian["lambda_max"]:
+        _raise_config_error(context, "risk.lagrangian.lambda_initial", "must not exceed risk.lagrangian.lambda_max")
     if lagrangian["min_cost_limit"] > lagrangian["cost_limit"]:
         _raise_config_error(context, "risk.lagrangian.min_cost_limit", "must not exceed risk.lagrangian.cost_limit")
     if lagrangian["ewma_catchup_alpha"] < lagrangian["ewma_alpha"]:

@@ -185,6 +185,7 @@ class RiskLagrangian:
         self.ewaf_adapt_weight = 0.5
         self.previous_measured_risk = None
         self.lambda_learning_rate = lagrangian_config["lambda_learning_rate"]
+        self.lambda_max = math.inf if lagrangian_config["lambda_max"] is None else lagrangian_config["lambda_max"]
         self.multiplier = lagrangian_config["lambda_initial"]
 
     def threshold(self):
@@ -197,7 +198,7 @@ class RiskLagrangian:
     def update(self, measured_risk, collision_rate):
         threshold = self.threshold()
         relative_gap = min((measured_risk - threshold) / threshold, MAX_RELATIVE_RISK_GAP)
-        self.multiplier = max(self.multiplier + self.lambda_learning_rate * relative_gap, 0.0)
+        self.multiplier = min(max(self.multiplier + self.lambda_learning_rate * relative_gap, 0.0), self.lambda_max)
         stats = {"risk_lambda": self.multiplier, "risk_threshold": threshold}
         if self.threshold_mode == THRESHOLD_MODE_EWMA:
             self._update_ewma(measured_risk)

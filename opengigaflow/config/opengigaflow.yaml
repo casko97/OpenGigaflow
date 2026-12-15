@@ -290,8 +290,10 @@ risk:
     # Actor advantage (A_task - lambda * A_risk) / (1 + lambda)
     enabled: false
     lambda_initial: 1.0
-    # Per rollout: lambda += rate * min((risk - threshold) / threshold, 1), kept >= 0
+    # Per rollout: lambda += rate * min((risk - threshold) / threshold, 1), kept in [0, lambda_max]
     lambda_learning_rate: 0.03
+    # Bounds the risk share of the actor advantage at lambda_max / (1 + lambda_max); null leaves lambda unbounded
+    lambda_max: null
     # fixed: cost_limit. ewma: (1 - ewma_tightening) * EWMA forecast of the rollout's mean risk, from cost_limit.
     # ewaf (Dual-SAC): from cost_limit, moves by u * (change in mean risk); the adapt weight u decays by
     # exp(-scale * (tanh(lambda) / 2 + 1/2)) per update against the keep weight's exp(-scale * collision rate), so the

@@ -35,6 +35,7 @@ def test_full_risk_setup_validates(critic_type, threshold_mode):
         (["risk.lagrangian.enabled=true"], "requires risk.enabled"),
         (["risk.enabled=true", "risk.exclude_hazard_rewards=true"], "requires risk.lagrangian.enabled"),
         (["risk.enabled=true", "risk.latent_weight=0", "risk.transient_weight=0"], "must not both be 0"),
+        (["risk.lagrangian.lambda_max=0.5"], "must not exceed risk.lagrangian.lambda_max"),
         (["risk.lagrangian.min_cost_limit=0.01"], "must not exceed risk.lagrangian.cost_limit"),
         (["risk.lagrangian.ewma_catchup_alpha=0.01"], "must be at least ewma_alpha"),
         (["risk.lagrangian.ewaf_weight_floor=0.5"], "must be below 0.5"),

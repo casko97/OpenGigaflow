@@ -11,6 +11,7 @@ def lagrangian_config(**overrides):
         "enabled": True,
         "lambda_initial": 1.0,
         "lambda_learning_rate": 0.1,
+        "lambda_max": None,
         "threshold_mode": "fixed",
         "cost_limit": 0.01,
         "ewma_alpha": 0.1,
@@ -56,6 +57,15 @@ def test_lambda_stops_at_zero_and_recovers_at_once():
     assert lagrangian.multiplier == 0.0
     lagrangian.update(0.02, 0.0)
     assert math.isclose(lagrangian.multiplier, 0.1, rel_tol=1e-9)
+
+
+def test_lambda_stops_at_its_cap_and_leaves_it_at_once():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(lambda_max=1.25))
+    for _ in range(10):
+        lagrangian.update(0.15, 0.0)
+    assert lagrangian.multiplier == 1.25
+    lagrangian.update(0.005, 0.0)
+    assert math.isclose(lagrangian.multiplier, 1.2, rel_tol=1e-9)
 
 
 def test_ewma_forecast_catches_up_outside_the_band():

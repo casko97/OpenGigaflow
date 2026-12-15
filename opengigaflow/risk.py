@@ -13,6 +13,8 @@ THRESHOLD_MODE_FIXED = "fixed"
 THRESHOLD_MODE_EWMA = "ewma"
 THRESHOLD_MODE_EWAF = "ewaf"
 ADVANTAGE_STD_EPSILON = 1e-8
+# measured risk is never negative, so the relative gap is at least -1; this bounds the rise to the same speed
+MAX_RELATIVE_RISK_GAP = 1.0
 RISK_STATE_VERSION = 2
 EMBEDDING_REFRESH_CHUNK_ROWS = 16384
 RISK_COMPONENT_NAMES = {binding.RISK_LATENT_IDX: "latent", binding.RISK_TRANSIENT_IDX: "transient"}
@@ -165,9 +167,9 @@ class RiskHistory:
 
 
 class RiskLagrangian:
-    """lambda = softplus(parameter), raised while the measured risk exceeds the fixed, EWMA or EWAF threshold."""
+    """lambda >= 0, raised while the measured risk exceeds the fixed, EWMA or EWAF threshold and lowered below it."""
 
-    def __init__(self, lagrangian_config, device):
+    def __init__(self, lagrangian_config):
         self.threshold_mode = lagrangian_config["threshold_mode"]
         self.cost_limit = lagrangian_config["cost_limit"]
         self.min_cost_limit = lagrangian_config["min_cost_limit"]
@@ -182,13 +184,8 @@ class RiskLagrangian:
         self.ewaf_keep_weight = 0.5
         self.ewaf_adapt_weight = 0.5
         self.previous_measured_risk = None
-        initial_parameter = math.log(math.expm1(lagrangian_config["lambda_initial"]))
-        self.lambda_parameter = torch.tensor(initial_parameter, device=device, requires_grad=True)
-        self.optimizer = torch.optim.Adam([self.lambda_parameter], lr=lagrangian_config["lambda_learning_rate"])
-
-    @property
-    def multiplier(self):
-        return F.softplus(self.lambda_parameter.detach()).item()
+        self.lambda_learning_rate = lagrangian_config["lambda_learning_rate"]
+        self.multiplier = lagrangian_config["lambda_initial"]
 
     def threshold(self):
         if self.threshold_mode == THRESHOLD_MODE_FIXED:
@@ -199,10 +196,8 @@ class RiskLagrangian:
 
     def update(self, measured_risk, collision_rate):
         threshold = self.threshold()
-        lambda_loss = -F.softplus(self.lambda_parameter) * (measured_risk - threshold)
-        self.optimizer.zero_grad()
-        lambda_loss.backward()
-        self.optimizer.step()
+        relative_gap = min((measured_risk - threshold) / threshold, MAX_RELATIVE_RISK_GAP)
+        self.multiplier = max(self.multiplier + self.lambda_learning_rate * relative_gap, 0.0)
         stats = {"risk_lambda": self.multiplier, "risk_threshold": threshold}
         if self.threshold_mode == THRESHOLD_MODE_EWMA:
             self._update_ewma(measured_risk)
@@ -241,8 +236,7 @@ class RiskLagrangian:
 
     def state_dict(self):
         return {
-            "lambda_parameter": self.lambda_parameter.detach().clone(),
-            "optimizer": self.optimizer.state_dict(),
+            "multiplier": self.multiplier,
             "risk_forecast": self.risk_forecast,
             "ewaf_threshold": self.ewaf_threshold,
             "ewaf_keep_weight": self.ewaf_keep_weight,
@@ -251,9 +245,7 @@ class RiskLagrangian:
         }
 
     def load_state_dict(self, state):
-        with torch.no_grad():
-            self.lambda_parameter.copy_(state["lambda_parameter"])
-        self.optimizer.load_state_dict(state["optimizer"])
+        self.multiplier = state["multiplier"]
         self.risk_forecast = state["risk_forecast"]
         self.ewaf_threshold = state["ewaf_threshold"]
         self.ewaf_keep_weight = state["ewaf_keep_weight"]
@@ -313,7 +305,7 @@ class RiskLearner:
         self.generator = torch.Generator().manual_seed(torch.initial_seed())
         self.lagrangian = None
         if risk_config["lagrangian"]["enabled"]:
-            self.lagrangian = RiskLagrangian(risk_config["lagrangian"], device)
+            self.lagrangian = RiskLagrangian(risk_config["lagrangian"])
         if torch.distributed.is_initialized():
             for parameter in critic.parameters():
                 torch.distributed.broadcast(parameter.data, src=0)

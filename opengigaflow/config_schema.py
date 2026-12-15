@@ -353,6 +353,8 @@ class TrainingConfig:
     adam_weight_decay: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT)
     data_dir: str = _constrained_field(NONEMPTY_STRING_CONSTRAINT)
     resume_state_path: str | None = MISSING
+    initial_policy_path: str | None = None
+    policy_warmup_epochs: int = _constrained_field(NONNEGATIVE_INT_CONSTRAINT, 0)
     checkpoint_interval: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
     batch_size: int | str = MISSING
     min_batch_size: int | None = _constrained_field(POSITIVE_INT_CONSTRAINT)
@@ -588,6 +590,7 @@ def _validate_cross_field_constraints(config, context):
     if env["num_goals"] > binding.MAX_GOALS:
         _raise_config_error(context, "env.num_goals", f"must not exceed {binding.MAX_GOALS}")
     _validate_risk_config(config, context)
+    _validate_initial_policy(config, context)
 
     train = config["train"]
     if train["render_num_maps"] is not None and train["render_num_maps"] > config["env"]["num_maps"]:
@@ -678,6 +681,11 @@ def _validate_cross_field_constraints(config, context):
         _validate_value_constraint(vector_config["batch_size"], POSITIVE_INT_CONSTRAINT, context, "vec.batch_size")
     if vector_config["seed"] is not None and vector_config["seed"] > MAX_C_SEED:
         _raise_config_error(context, "vec.seed", f"must not exceed the C RNG maximum {MAX_C_SEED}")
+
+
+def _validate_initial_policy(config, context):
+    if config["train"]["initial_policy_path"] is not None and config["load_model_path"] is not None:
+        _raise_config_error(context, "train.initial_policy_path", "cannot be combined with load_model_path")
 
 
 def _validate_risk_config(config, context):
@@ -879,6 +887,10 @@ def validate_opengigaflow_resources(config, context):
     load_model_path = config.get("load_model_path")
     if load_model_path is not None and not os.path.isfile(load_model_path):
         _raise_config_error(context, "load_model_path", f"checkpoint does not exist: {load_model_path}")
+
+    initial_policy_path = config["train"]["initial_policy_path"]
+    if initial_policy_path is not None and not os.path.isfile(initial_policy_path):
+        _raise_config_error(context, "train.initial_policy_path", f"checkpoint does not exist: {initial_policy_path}")
 
     eval_config = config.get("eval")
     if eval_config and eval_config.get("failure_replay_csv"):

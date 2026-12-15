@@ -48,6 +48,7 @@ def test_filtered_ppo_accumulation_matches_optimizer_batches(
     trainer.config = {
         "device": "cpu",
         "update_epochs": 3,
+        "policy_warmup_epochs": 0,
         "adv_filter_enabled": True,
         "adv_filter_ewma_beta": 0.25,
         "adv_filter_threshold_scale": 0.01,

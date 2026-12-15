@@ -24,7 +24,11 @@
 #   SEED (1)             train.seed and vec.seed
 #   TOTAL_TIMESTEPS (2000000000)  agent steps over all ranks; equal across arms so the runs compare
 #   RUN_TAG              optional label in the default RUN_NAME, so a rerun starts fresh instead of resuming
-#   RUN_NAME             default risk_<arm>[_<critic>][_nohazard][_<tag>]_s<seed>
+#   RUN_NAME             default risk_<arm>[_<critic>][_nohazard][_pretrained][_<tag>]_s<seed>
+#   PRETRAINED           policy weights to start from instead of a random policy, e.g.
+#                        weights/opengigaflow_v_1_0_0_seed_1000/final_model.pt; adds _pretrained to the RUN_NAME
+#   WARMUP_EPOCHS (0; 30 with PRETRAINED)  first epochs that train only the value network and the risk critic
+#   LEARNING_RATE        policy and value learning rate; default 0.0001 with PRETRAINED, else the config's
 #   MAX_MINIBATCH (65536)  accumulation microbatch for 40 GB GPUs; 131072 on fat nodes
 #   CHECKPOINT_INTERVAL (5)  epochs between trainer_state.pt saves, what a resubmission resumes from
 #   EVAL (1)             0: skip the selfplay_fast eval after training
@@ -60,6 +64,18 @@ if [ "$EXCLUDE_HAZARD_REWARDS" = 1 ]; then
     risk_overrides+=(risk.exclude_hazard_rewards=true)
     run_suffix="${run_suffix}_nohazard"
 fi
+PRETRAINED=${PRETRAINED:-}
+LEARNING_RATE=${LEARNING_RATE:-}
+start_overrides=()
+if [ -n "$PRETRAINED" ]; then
+    [ -f "$PRETRAINED" ] || { echo "PRETRAINED=$PRETRAINED does not exist" >&2; exit 2; }
+    start_overrides=("train.initial_policy_path=$PRETRAINED")
+    WARMUP_EPOCHS=${WARMUP_EPOCHS:-30}
+    LEARNING_RATE=${LEARNING_RATE:-0.0001}
+    run_suffix="${run_suffix}_pretrained"
+fi
+start_overrides+=("train.policy_warmup_epochs=${WARMUP_EPOCHS:-0}")
+[ -z "$LEARNING_RATE" ] || start_overrides+=("train.learning_rate=$LEARNING_RATE")
 RUN_TAG=${RUN_TAG:-}
 RUN_NAME=${RUN_NAME:-risk_${ARM}${run_suffix}${RUN_TAG:+_$RUN_TAG}_s${SEED}}
 if [ "$WANDB" = 1 ] && [ -z "${WANDB_API_KEY:-}" ] && ! grep -qs api.wandb.ai ~/.netrc; then
@@ -69,7 +85,7 @@ fi
 source scripts/berzelius/job_env.sh || exit 1
 set -u
 RUN_DIR=$PD/experiments/$RUN_NAME
-echo "START TIME: $(date)  run $RUN_NAME -> $RUN_DIR  ranks $GPU_COUNT  risk: ${risk_overrides[*]}"
+echo "START TIME: $(date)  run $RUN_NAME -> $RUN_DIR  ranks $GPU_COUNT  risk: ${risk_overrides[*]}  start: ${start_overrides[*]}"
 start_gpu_monitor "$RUN_DIR"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 start=$(date +%s)
@@ -86,6 +102,7 @@ torchrun --standalone --nnodes=1 --nproc-per-node="$GPU_COUNT" --max_restarts=0 
     train.max_minibatch_size="$MAX_MINIBATCH" \
     train.checkpoint_interval="$CHECKPOINT_INTERVAL" \
     "${risk_overrides[@]}" \
+    "${start_overrides[@]}" \
     "$@"
 echo "training ended after $(($(date +%s) - start)) s"
 

@@ -332,8 +332,8 @@ class RiskLearner:
             self.history_lengths[batch_rows, step_idx] = history_lengths
             self.history.push(agents, observations, embeddings, episode_ended)
 
-    def update(self, observations, actions, terminals, masks):
-        """Fit the critic and step lambda; returns (combined risk advantages or None without a Lagrangian, stats)."""
+    def update(self, observations, actions, terminals, masks, lagrangian_active=True):
+        """Fit the critic and step an active Lagrangian; returns (its combined risk advantages or None, stats)."""
         advantages, returns = compute_risk_returns(
             self.component_values, self.scaled_costs, terminals, masks, self.discounts, self.gae_lambda
         )
@@ -344,6 +344,10 @@ class RiskLearner:
         measured_risk = distributed_masked_mean((returns * self.component_weights).sum(dim=2), masks).item()
         stats["risk_estimate"] = measured_risk
         if self.lagrangian is None:
+            return None, stats
+        if not lagrangian_active:
+            stats["risk_lambda"] = self.lagrangian.multiplier
+            stats["risk_threshold"] = self.lagrangian.threshold()
             return None, stats
         collision_rate = distributed_collision_rate(self.costs[:, :, binding.RISK_LATENT_IDX], terminals)
         stats["risk_collision_rate"] = collision_rate

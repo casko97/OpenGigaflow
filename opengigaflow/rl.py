@@ -461,7 +461,11 @@ class PPOTrainer:
         risk_advantages = None
         if self.risk_learner is not None:
             risk_advantages, risk_stats = self.risk_learner.update(
-                self.observations, self.actions, self.terminals, self.masks
+                self.observations,
+                self.actions,
+                self.terminals,
+                self.masks,
+                lagrangian_active=epoch >= config["policy_warmup_epochs"],
             )
             losses.update(risk_stats)
         self.trained_transition_count += self._train_ppo_transition(losses, profile, epoch, risk_advantages)
@@ -647,6 +651,7 @@ class PPOTrainer:
                 pad_idx = torch.randint(keep_idx.numel(), (num_missing,), device=keep_idx.device)
                 keep_idx = torch.cat([keep_idx, keep_idx[pad_idx]])
 
+        policy_frozen = epoch < config["policy_warmup_epochs"]
         self.optimizer.zero_grad()
         total_minibatches = 0
         retained_transition_count = keep_idx.numel()
@@ -695,6 +700,10 @@ class PPOTrainer:
                 # Flush at the end of each PPO epoch so updates never span two permutations.
                 if start + self.minibatch_size < accumulation_end:
                     continue
+                if policy_frozen:
+                    # AdamW skips parameters without a gradient; a zero gradient would still decay them
+                    for parameter in self.actor_params:
+                        parameter.grad = None
                 self._clip_gradients(losses)
                 self.optimizer.step()
                 self.optimizer.zero_grad()
@@ -1349,6 +1358,11 @@ def train(env_name, args=None, vecenv=None, policy=None, logger=None):
     torch.manual_seed(torch_seed)
     vecenv = vecenv or load_env(args, seed=env_seed, pin_workers=cpus_bound)
     policy = policy or load_policy(args, vecenv)
+    initial_policy_path = args["train"]["initial_policy_path"]
+    if initial_policy_path is not None:
+        print(f"Starting from the policy weights in {initial_policy_path}")
+        checkpoint = torch.load(initial_policy_path, map_location=torch_device(args["train"]["device"]))
+        policy = opengigaflow.pytorch.load_policy_weights(policy, checkpoint)
 
     if "LOCAL_RANK" in os.environ:
         args["train"]["device"] = "cuda"

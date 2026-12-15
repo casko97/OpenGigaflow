@@ -345,6 +345,10 @@ train:
   adam_weight_decay: 0.01
   data_dir: experiments
   resume_state_path: null
+  # Policy weights a new run starts from (fresh optimizer, step 0); relaunching the run still resumes its own state
+  initial_policy_path: null
+  # First epochs that train only the value network and the risk critic: the policy and lambda stay fixed
+  policy_warmup_epochs: 0
   checkpoint_interval: 50
   # auto = vec.num_envs * env.num_agents * bptt_horizon
   batch_size: auto

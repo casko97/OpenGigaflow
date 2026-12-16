@@ -12,68 +12,76 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 INK, MUTED_INK, GRID = "#0b0b0b", "#52514e", "#e1e0d9"
-CONTROL_COLOR, PENALTY_COLOR, NO_PENALTY_COLOR = "#52514e", "#257de0", "#f47230"
-BASELINE_COLOR, CONTACT_COLOR = "#00b894", "#4a3aa7"
-# run-name prefix before the seed, label, color, marker, label offset in points
-RUN_GROUPS = (
-    ("risk_baseline_pretrained_2b_s", "Control", CONTROL_COLOR, "s", (-10, 10)),
-    ("risk_fixed_state_value_pretrained_2b_w10_s", "Penalty kept, limit 0.083", PENALTY_COLOR, "o", (10, 8)),
-    ("risk_fixed_state_value_pretrained_2b_w10_l065_s", "Penalty kept, limit 0.065", PENALTY_COLOR, "o", (10, -14)),
-    ("risk_fixed_state_value_pretrained_2b_w10_l050_s", "Penalty kept, limit 0.05", PENALTY_COLOR, "o", (10, -14)),
+CONTROL_PREFIX = "risk_baseline_pretrained_2b_s"
+CRITIC_PREFIX = "risk_fixed_state_value_pretrained_2b_w10_"
+NO_PENALTY_PREFIX = "risk_fixed_state_value_nohazard_pretrained_2b_"
+# method, color, marker, joined by a line from the control, ((run-name prefix before the seed, point label, offset), ...)
+METHODS = (
+    ("Control", "#52514e", "s", False, ((CONTROL_PREFIX, "control", (-12, 8)),)),
     (
-        "risk_fixed_state_value_nohazard_pretrained_2b_w10_l065_s",
-        "No penalty, limit 0.065",
-        NO_PENALTY_COLOR,
-        "D",
-        (10, -13),
+        "Critic",
+        "#257de0",
+        "o",
+        True,
+        (
+            (f"{CRITIC_PREFIX}s", "0.083", (9, -4)),
+            (f"{CRITIC_PREFIX}l065_s", "0.065", (10, -12)),
+            (f"{CRITIC_PREFIX}l050_s", "0.05", (10, 2)),
+        ),
     ),
     (
-        "risk_fixed_state_value_nohazard_pretrained_2b_separate_s",
-        "No penalty, separate limits",
-        NO_PENALTY_COLOR,
-        "^",
-        (12, -4),
+        "Critic, new near-miss score",
+        "#4a3aa7",
+        "o",
+        True,
+        tuple((f"{CRITIC_PREFIX}contact{limit}_s", f"0.{limit}", (10, -14)) for limit in ("030", "022", "016")),
     ),
     (
-        "risk_fixed_state_value_nohazard_pretrained_2b_separate_crash07_s",
-        "Separate, crash lambda from 0.7",
-        NO_PENALTY_COLOR,
-        "v",
-        (8, 8),
-    ),
-    (
-        "risk_fixed_action_value_pretrained_2b_w10_l065_s",
-        "Penalty kept, action-value critic",
-        PENALTY_COLOR,
+        "Action-value critic",
+        "#257de0",
         "X",
-        (10, 8),
+        False,
+        (("risk_fixed_action_value_pretrained_2b_w10_l065_s", "0.065", (10, 8)),),
     ),
     (
-        "risk_fixed_state_value_pretrained_2b_w10_contact030_s",
-        "Contact score, limit 0.030",
-        CONTACT_COLOR,
-        "o",
-        (10, 8),
+        "Critic, no crash penalty",
+        "#f47230",
+        "D",
+        False,
+        (
+            (f"{NO_PENALTY_PREFIX}w10_l065_s", "0.065", (12, -17)),
+            (f"{NO_PENALTY_PREFIX}separate_s", "separate limits", (-9, -4)),
+            (f"{NO_PENALTY_PREFIX}separate_crash07_s", "separate, λ 0.7", (-9, -4)),
+        ),
     ),
     (
-        "risk_fixed_state_value_pretrained_2b_w10_contact022_s",
-        "Contact score, limit 0.022",
-        CONTACT_COLOR,
-        "o",
-        (10, 8),
+        "No critic, larger crash penalty",
+        "#00b894",
+        "s",
+        True,
+        (
+            ("risk_baseline_pretrained_2b_penalty2_s", "×2", (-4, -18)),
+            ("risk_baseline_pretrained_2b_penalty4_s", "×4", (-4, -18)),
+            ("risk_baseline_pretrained_2b_penalty8_s", "×8", (-10, 6)),
+        ),
     ),
     (
-        "risk_fixed_state_value_pretrained_2b_w10_contact016_s",
-        "Contact score, limit 0.016",
-        CONTACT_COLOR,
-        "o",
-        (10, 8),
+        "No critic, near-miss penalty",
+        "#f2a600",
+        "P",
+        True,
+        (
+            ("risk_baseline_pretrained_2b_nearmiss003_s", "0.03/s", (-10, 6)),
+            ("risk_baseline_pretrained_2b_nearmiss01_s", "0.1/s", (-9, -4)),
+        ),
     ),
-    ("risk_baseline_pretrained_2b_penalty2_s", "Crash penalty x2", BASELINE_COLOR, "s", (10, -4)),
-    ("risk_baseline_pretrained_2b_penalty4_s", "Crash penalty x4", BASELINE_COLOR, "s", (10, -4)),
-    ("risk_baseline_pretrained_2b_penalty8_s", "Crash penalty x8", BASELINE_COLOR, "s", (10, -4)),
-    ("risk_baseline_pretrained_2b_nearmiss003_s", "Near-miss penalty 0.03/s", BASELINE_COLOR, "P", (10, -4)),
-    ("risk_baseline_pretrained_2b_nearmiss01_s", "Near-miss penalty 0.1/s", BASELINE_COLOR, "P", (10, -4)),
+    (
+        "No critic, both penalties",
+        "#ee7fac",
+        "^",
+        False,
+        (("risk_baseline_pretrained_2b_penalty2_nearmiss003_s", "×2 + 0.03/s", (-9, -4)),),
+    ),
 )
 EVAL_PATTERN = "eval/selfplay_fast_*/disturbed_1000/evaluation_summary.json"
 
@@ -88,45 +96,65 @@ def seed_results(experiments_dir, run_prefix):
     return results
 
 
-def main(experiments_dir, output_path):
-    figure, axes = plt.subplots(figsize=(7.2, 4.8), dpi=200)
-    plotted_group_count = 0
-    for run_prefix, label, color, marker, label_offset in RUN_GROUPS:
+def plot_method(axes, experiments_dir, method, control_point):
+    """Draw one method's seeds, means and labels; returns its mean points."""
+    name, color, marker, joined, run_groups = method
+    mean_points = []
+    for run_prefix, label, label_offset in run_groups:
         results = seed_results(experiments_dir, run_prefix)
         if not results:
-            print(f"no disturbed eval yet: {label}")
+            print(f"no disturbed eval yet: {name} {label}")
             continue
-        plotted_group_count += 1
         goals, collisions = zip(*results)
-        mean_goals, mean_collisions = statistics.mean(goals), statistics.mean(collisions)
-        print(f"{label}: {len(results)} seeds, goals {mean_goals:.3f}, collisions {mean_collisions:.3f}%")
+        mean_point = (statistics.mean(goals), statistics.mean(collisions))
+        mean_points.append(mean_point)
+        print(f"{name} {label}: {len(results)} seeds, goals {mean_point[0]:.3f}, collisions {mean_point[1]:.3f}%")
         if len(results) > 1:
-            axes.scatter(goals, collisions, s=22, color=color, marker=marker, alpha=0.4, linewidths=0)
-        axes.scatter(
-            mean_goals, mean_collisions, s=90, color=color, marker=marker, edgecolors="white", linewidths=1.5, zorder=3
-        )
-        seed_text = "1 seed" if len(results) == 1 else f"{len(results)} seeds"
+            axes.scatter(goals, collisions, s=20, color=color, marker=marker, alpha=0.4, linewidths=0)
         axes.annotate(
-            f"{label} ({seed_text})",
-            (mean_goals, mean_collisions),
+            label,
+            mean_point,
             xytext=label_offset,
             textcoords="offset points",
             ha="left" if label_offset[0] > 0 else "right",
             fontsize=8.5,
             color=INK,
+            zorder=4,
         )
-    if plotted_group_count == 0:
+    if not mean_points:
+        return mean_points
+    axes.scatter(
+        *zip(*mean_points), s=80, color=color, marker=marker, edgecolors="white", linewidths=1.5, zorder=3, label=name
+    )
+    if joined and control_point:
+        axes.plot(*zip(control_point, *mean_points), color=color, linewidth=1.5, alpha=0.6, zorder=2)
+    return mean_points
+
+
+def main(experiments_dir, output_path):
+    figure, axes = plt.subplots(figsize=(7.2, 5.0), dpi=200)
+    control_point = None
+    for method in METHODS:
+        mean_points = plot_method(axes, experiments_dir, method, control_point)
+        if method[0] == "Control" and mean_points:
+            control_point = mean_points[0]
+    if not axes.collections:
         sys.exit(f"no disturbed evals under {experiments_dir}")
     axes.set_xlabel("Goals reached per car (further right is better)", color=MUTED_INK)
     axes.set_ylabel("Cars that collide, % (lower is better)", color=MUTED_INK)
     axes.set_title("Safety against progress, disturbed eval", loc="left", fontsize=11, color=INK)
-    axes.margins(x=0.2, y=0.15)
+    axes.margins(x=0.1, y=0.1)
     axes.grid(color=GRID, linewidth=0.8)
     axes.set_axisbelow(True)
     axes.tick_params(colors=MUTED_INK, length=0)
     axes.spines[:].set_visible(False)
+    axes.legend(loc="upper left", fontsize=8.5, frameon=True, facecolor="white", edgecolor="none", labelcolor=INK)
     figure.text(
-        0.01, 0.01, "Large markers: mean over seeds. Small markers: single seeds.", fontsize=7.5, color=MUTED_INK
+        0.01,
+        0.01,
+        "Numbers on critic points are risk limits. Small markers are single seeds; points without them are one seed.",
+        fontsize=7.5,
+        color=MUTED_INK,
     )
     figure.tight_layout(rect=(0, 0.03, 1, 1))
     figure.savefig(output_path)

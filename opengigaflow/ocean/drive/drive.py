@@ -248,6 +248,7 @@ class Drive(opengigaflow.VecEnv):
         self.risk_transient_mode = {
             "binary": binding.RISK_TRANSIENT_BINARY,
             "graded": binding.RISK_TRANSIENT_GRADED,
+            "contact": binding.RISK_TRANSIENT_CONTACT,
         }[risk_transient_cost]
         self.risk_ttc_threshold_seconds = float(risk_ttc_threshold_seconds)
         self.risk_ttc_warning_seconds = float(risk_ttc_warning_seconds)

@@ -5,6 +5,8 @@
 #   ARMS="penalty4 nearmiss003" CONFIRM=1 bash scripts/berzelius/risk-finetune.sh    # submit
 # Settings, from the environment:
 #   ARMS (required)  limit050      crash penalty kept, shared limit 0.05
+#                    contact030, contact022, contact016  crash penalty kept, contact near-miss score, shared limit 0.030,
+#                                  0.022, 0.016 (the limit-0.065 policies measure about 0.022 on this score)
 #                    crash07       no crash penalty, separate limits, crash lambda from 0.7
 #                    penalty2, penalty4, penalty8  no safety critic, collision and offroad penalties x2, x4, x8
 #                    nearmiss003, nearmiss01       no safety critic, reward -0.03, -0.1 per second of near-miss score 1
@@ -35,7 +37,7 @@ disturbed_args=(eval.num_scenarios=1000 eval.output_subdir=disturbed_1000 env.dt
 submit_eval() {
     local run_name=$1
     shift
-    RUN_NAME=$run_name BENCHMARK=selfplay_fast sbatch -A "$ACCOUNT" --time 0:30:00 "$@" \
+    RUN_NAME=$run_name BENCHMARK=selfplay_fast sbatch -A "$ACCOUNT" --time 0:10:00 "$@" \
         scripts/berzelius/risk-eval.sh "${disturbed_args[@]}"
 }
 
@@ -44,6 +46,8 @@ for arm in $ARMS; do
     risk_arm=fixed critic_type=state_value no_penalty=0 cost_limit="" time_limit=2:30:00
     case "$arm" in
         limit050) cost_limit=0.05 tag=2b_w10_l050 train_args=("${lambda_args[@]}" risk.latent_weight=10) ;;
+        contact030 | contact022 | contact016) cost_limit=0.${arm#contact} tag=2b_w10_$arm
+            train_args=("${lambda_args[@]}" risk.latent_weight=10 risk.transient_cost=contact) ;;
         action_value) critic_type=action_value time_limit=4:00:00
             cost_limit=0.065 tag=2b_w10_l065 train_args=("${lambda_args[@]}" risk.latent_weight=10) ;;
         crash07) no_penalty=1 cost_limit=0.058 tag=2b_separate_crash07
@@ -71,7 +75,7 @@ for arm in $ARMS; do
         [ "$CONFIRM" = 1 ] || continue
         train_job=$(ARM=$risk_arm RUN_NAME=$run_name CRITIC_TYPE=$critic_type COST_LIMIT=$cost_limit SEED=$seed \
             EXCLUDE_HAZARD_REWARDS=$no_penalty \
-            sbatch --parsable -A "$ACCOUNT" --gpus 1 --constraint fat --mem 256G --time "$time_limit" \
+            sbatch --parsable -A "$ACCOUNT" --gpus 1 --constraint fat --mem 128G --time "$time_limit" \
             scripts/berzelius/risk-train.sh "${train_args[@]}")
         echo "training job: $train_job"
         submit_eval "$run_name" --dependency=afterok:"$train_job" --kill-on-invalid-dep=yes

@@ -58,6 +58,13 @@ def test_invalid_risk_combinations_are_rejected(overrides, message):
         validate_opengigaflow_config(args, "test")
 
 
+def test_contact_transient_cost_is_opt_in():
+    assert risk_config()["risk"]["transient_cost"] == "graded"
+    args = risk_config("risk.enabled=true", "risk.transient_cost=contact")
+    assert args["risk"]["transient_cost"] == "contact"
+    validate_opengigaflow_config(args, "test")
+
+
 def test_unknown_critic_type_is_rejected_at_load():
     with pytest.raises(opengigaflow.APIUsageError, match="critic_type"):
         risk_config("risk.critic_type=distributional")

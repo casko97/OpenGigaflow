@@ -269,7 +269,10 @@ risk:
   critic_type: state_value
   # Transient risk per step. binary: TTC below ttc_threshold_seconds. graded (Dual-SAC): below the threshold
   # min(exp(1 / TTC), 10); a linear ramp 0 -> 1 between ttc_warning_seconds and the threshold; plus
-  # 10 * (1 - d / proximity_distance_m)^4 inside proximity_distance_m; the sum capped at 10 and divided by 10
+  # 10 * (1 - d / proximity_distance_m)^4 inside proximity_distance_m; the sum capped at 10 and divided by 10.
+  # contact: the same TTC curve on the time until the boxes touch on their current paths (straight or turning), weighted
+  # 1 for contact, 0.5 within 0.3 m, 0.2 within 0.6 m, and 0.2 on the graded TTC of pedestrians; no proximity term.
+  # Its mean is less than half of graded's, so cost limits do not carry over
   transient_cost: graded
   ttc_threshold_seconds: 1.5
   # TTC above this costs nothing; equal to ttc_threshold_seconds keeps only the critical zone

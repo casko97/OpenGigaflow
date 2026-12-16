@@ -326,6 +326,147 @@ static int test_risk_graded_transient_cost(void) {
     return 0;
 }
 
+static void set_agent_speed(Agent *agent, float speed_mps) {
+    agent->sim_vx = speed_mps * agent->cos_heading;
+    agent->sim_vy = speed_mps * agent->sin_heading;
+    update_agent_speed(agent);
+}
+
+static float transient_cost_in_mode(Drive *env, int mode) {
+    env->risk_transient_mode = mode;
+    compute_risk_costs(env, 0);
+    return env->costs[RISK_TRANSIENT_IDX];
+}
+
+static int test_risk_contact_cost_needs_a_contact_path(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    // 4 m bumper gap closing at 10 m/s: contact in 0.4 s saturates like graded
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    set_agent_speed(&agents[0], 10.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 1.0f, 1e-6f);
+
+    // contact in 2.25 s: halfway down the warning ramp
+    init_risk_env(&env, agents, active, costs, 26.5f);
+    set_agent_speed(&agents[0], 10.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.05f, 1e-5f);
+
+    // passes a parked car with 1.5 m to spare
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    set_agent_speed(&agents[0], 10.0f);
+    agents[1].sim_y = 3.5f;
+    EXPECT_TRUE(transient_cost_in_mode(&env, RISK_TRANSIENT_GRADED) > 0.5f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+
+    // queued 2 m behind a standing car
+    init_risk_env(&env, agents, active, costs, 6.0f);
+    set_agent_speed(&agents[0], 0.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+
+    // further up the same slope
+    init_risk_env(&env, agents, active, costs, 26.5f);
+    set_agent_speed(&agents[0], 10.0f);
+    agents[1].sim_z = 2.5f;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.05f, 1e-5f);
+
+    // same path, but on a bridge overhead
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    set_agent_speed(&agents[0], 10.0f);
+    agents[1].sim_z = 6.0f;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    set_agent_speed(&agents[0], 10.0f);
+    agents[0].metrics_array[COLLISION_IDX] = 1.0f;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+    EXPECT_NEAR(costs[RISK_LATENT_IDX], 1.0f, 1e-6f);
+    return 0;
+}
+
+static int test_risk_contact_cost_weighs_close_passes(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+    const float lateral_gaps_m[4] = {-0.1f, 0.2f, 0.45f, 0.7f};
+    const float expected_costs[4] = {1.0f, 0.5f, 0.2f, 0.0f};
+
+    for (int k = 0; k < 4; k++) {
+        init_risk_env(&env, agents, active, costs, 7.0f);
+        set_agent_speed(&agents[0], 10.0f);
+        agents[1].sim_y = 2.0f + lateral_gaps_m[k];
+        EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), expected_costs[k], 1e-5f);
+    }
+    return 0;
+}
+
+static int test_risk_contact_cost_sees_head_on_and_rear_traffic(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    // 16 m gap closing at 20 m/s: contact in 0.8 s
+    init_risk_env(&env, agents, active, costs, 20.0f);
+    agents[1] = drive_test_agent(20.0f, 0.0f, (float) M_PI);
+    set_agent_speed(&agents[0], 10.0f);
+    set_agent_speed(&agents[1], 10.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_GRADED), 0.0f, 1e-6f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), expf(1.0f / 0.8f) / RISK_GRADED_MAX, 1e-4f);
+
+    init_risk_env(&env, agents, active, costs, -12.0f);
+    set_agent_speed(&agents[0], 0.0f);
+    set_agent_speed(&agents[1], 10.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_GRADED), 0.0f, 1e-6f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), expf(1.0f / 0.8f) / RISK_GRADED_MAX, 1e-4f);
+    return 0;
+}
+
+static int test_risk_contact_cost_follows_turns(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    // a left arc of 20 m radius at 8 m/s first touches the parked car at the 1.2 s sample
+    init_risk_env(&env, agents, active, costs, 12.0f);
+    agents[1].sim_y = 5.0f;
+    set_agent_speed(&agents[0], 8.0f);
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+    agents[0].accel_lat = 8.0f * 8.0f / 20.0f;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), expf(1.0f / 1.2f) / RISK_GRADED_MAX, 1e-4f);
+    agents[0].accel_lat = -agents[0].accel_lat;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+    return 0;
+}
+
+static int test_risk_contact_cost_warns_of_pedestrians_beside_the_path(void) {
+    Drive env;
+    Agent agents[2];
+    int active[2];
+    float costs[2 * RISK_COMPONENT_COUNT];
+
+    init_risk_env(&env, agents, active, costs, 8.0f);
+    set_agent_speed(&agents[0], 10.0f);
+    agents[1].type = PEDESTRIAN;
+    agents[1].sim_length = 1.0f;
+    agents[1].sim_width = 1.0f;
+    agents[1].sim_y = 3.0f;
+    update_agent_radius(&agents[1]);
+    env.risk_proximity_distance_m = 0.1f;
+    float graded_cost = transient_cost_in_mode(&env, RISK_TRANSIENT_GRADED);
+    EXPECT_TRUE(graded_cost > 0.1f);
+    float contact_cost = transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT);
+    EXPECT_NEAR(contact_cost, RISK_PEDESTRIAN_APPROACH_WEIGHT * graded_cost, 1e-5f);
+
+    agents[1].type = VEHICLE;
+    EXPECT_NEAR(transient_cost_in_mode(&env, RISK_TRANSIENT_CONTACT), 0.0f, 1e-6f);
+    return 0;
+}
+
 static int test_reward_terminal_components(void) {
     Drive env;
     Agent agent;
@@ -713,6 +854,11 @@ int main(void) {
     RUN_TEST(test_near_misses_merge_flicker_and_exclude_collisions);
     RUN_TEST(test_risk_costs_components);
     RUN_TEST(test_risk_graded_transient_cost);
+    RUN_TEST(test_risk_contact_cost_needs_a_contact_path);
+    RUN_TEST(test_risk_contact_cost_weighs_close_passes);
+    RUN_TEST(test_risk_contact_cost_sees_head_on_and_rear_traffic);
+    RUN_TEST(test_risk_contact_cost_follows_turns);
+    RUN_TEST(test_risk_contact_cost_warns_of_pedestrians_beside_the_path);
     RUN_TEST(test_hazard_penalty_scale_multiplies_both_hazard_terms);
     RUN_TEST(test_near_miss_penalty_charges_the_transient_risk_per_second);
     RUN_TEST(test_reward_goal_speed_gating);

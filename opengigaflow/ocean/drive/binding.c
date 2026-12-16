@@ -504,12 +504,14 @@ static int my_init(Drive *env, PyObject *kwargs) {
         return -1;
     }
     env->risk_transient_mode = (int) unpack(kwargs, "risk_transient_mode");
-    if (env->risk_transient_mode != RISK_TRANSIENT_BINARY && env->risk_transient_mode != RISK_TRANSIENT_GRADED) {
+    if (env->risk_transient_mode != RISK_TRANSIENT_BINARY && env->risk_transient_mode != RISK_TRANSIENT_GRADED
+        && env->risk_transient_mode != RISK_TRANSIENT_CONTACT) {
         PyErr_Format(
             PyExc_ValueError,
-            "risk_transient_mode must be %d or %d",
+            "risk_transient_mode must be %d, %d or %d",
             RISK_TRANSIENT_BINARY,
-            RISK_TRANSIENT_GRADED);
+            RISK_TRANSIENT_GRADED,
+            RISK_TRANSIENT_CONTACT);
         return -1;
     }
     env->risk_ttc_warning_seconds = (float) unpack(kwargs, "risk_ttc_warning_seconds");

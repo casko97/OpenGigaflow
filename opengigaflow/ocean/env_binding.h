@@ -1133,6 +1133,7 @@ PyMODINIT_FUNC PyInit_binding(void) {
     PyModule_AddIntConstant(m, "RISK_TRANSIENT_IDX", RISK_TRANSIENT_IDX);
     PyModule_AddIntConstant(m, "RISK_TRANSIENT_BINARY", RISK_TRANSIENT_BINARY);
     PyModule_AddIntConstant(m, "RISK_TRANSIENT_GRADED", RISK_TRANSIENT_GRADED);
+    PyModule_AddIntConstant(m, "RISK_TRANSIENT_CONTACT", RISK_TRANSIENT_CONTACT);
     PyModule_AddIntConstant(m, "AGENT_F32_FIELDS", AGENT_F32_FIELDS);
     PyModule_AddIntConstant(m, "AGENT_F32_GOAL_RADIUS_IDX", AGENT_F32_GOAL_RADIUS_IDX);
     PyModule_AddIntConstant(m, "AGENT_I32_FIELDS", AGENT_I32_FIELDS);

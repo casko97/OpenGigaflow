@@ -4278,15 +4278,20 @@ static void compute_metrics(Drive *env, int agent_idx, int log_idx) {
     }
 }
 
-static float graded_transient_risk(Drive *env, Agent *agent) {
-    float ttc_seconds = agent->metrics_array[TTC_IDX];
-    float ttc_risk = 0.0f;
+// in [0, RISK_GRADED_MAX]
+static float graded_ttc_risk(Drive *env, float ttc_seconds) {
     if (ttc_seconds < env->risk_ttc_threshold_seconds) {
-        ttc_risk = fminf(expf(1.0f / fmaxf(ttc_seconds, RISK_GRADED_TTC_FLOOR_SECONDS)), RISK_GRADED_MAX);
-    } else if (ttc_seconds < env->risk_ttc_warning_seconds) {
-        ttc_risk = (env->risk_ttc_warning_seconds - ttc_seconds)
+        return fminf(expf(1.0f / fmaxf(ttc_seconds, RISK_GRADED_TTC_FLOOR_SECONDS)), RISK_GRADED_MAX);
+    }
+    if (ttc_seconds < env->risk_ttc_warning_seconds) {
+        return (env->risk_ttc_warning_seconds - ttc_seconds)
             / (env->risk_ttc_warning_seconds - env->risk_ttc_threshold_seconds);
     }
+    return 0.0f;
+}
+
+static float graded_transient_risk(Drive *env, Agent *agent) {
+    float ttc_risk = graded_ttc_risk(env, agent->metrics_array[TTC_IDX]);
     float proximity_risk = 0.0f;
     float distance_m = agent->metrics_array[DISTANCE_TO_COLLISION_IDX];
     if (distance_m < env->risk_proximity_distance_m) {
@@ -4296,17 +4301,189 @@ static float graded_transient_risk(Drive *env, Agent *agent) {
     return fminf(ttc_risk + proximity_risk, RISK_GRADED_MAX) / RISK_GRADED_MAX;
 }
 
+typedef struct ContactBox {
+    float x;
+    float y;
+    float cos_heading;
+    float sin_heading;
+    float half_length_m;
+    float half_width_m;
+} ContactBox;
+
+static ContactBox contact_box_after(const Agent *agent, float yaw_rate_radps, float seconds) {
+    float turn_rad = yaw_rate_radps * seconds;
+    float cos_turn = cosf(turn_rad);
+    float sin_turn = sinf(turn_rad);
+    float along_m = agent->sim_vx * agent->cos_heading + agent->sim_vy * agent->sin_heading;
+    float across_m = agent->sim_vy * agent->cos_heading - agent->sim_vx * agent->sin_heading;
+    if (fabsf(yaw_rate_radps) < RISK_CONTACT_MIN_YAW_RATE_RADPS) {
+        along_m *= seconds;
+        across_m *= seconds;
+    } else {
+        across_m = along_m * (1.0f - cos_turn) / yaw_rate_radps;
+        along_m = along_m * sin_turn / yaw_rate_radps;
+    }
+    ContactBox box;
+    box.x = agent->sim_x + along_m * agent->cos_heading - across_m * agent->sin_heading;
+    box.y = agent->sim_y + along_m * agent->sin_heading + across_m * agent->cos_heading;
+    box.cos_heading = agent->cos_heading * cos_turn - agent->sin_heading * sin_turn;
+    box.sin_heading = agent->sin_heading * cos_turn + agent->cos_heading * sin_turn;
+    box.half_length_m = 0.5f * agent->sim_length;
+    box.half_width_m = 0.5f * agent->sim_width;
+    return box;
+}
+
+// first time in [0, horizon] at which the boxes are within margin at constant relative velocity, else the horizon
+static float compute_box_contact_seconds(
+    const ContactBox *ego,
+    const ContactBox *other,
+    float relative_vx,
+    float relative_vy,
+    float margin_m,
+    float horizon_seconds) {
+    float dx = other->x - ego->x;
+    float dy = other->y - ego->y;
+    float cos_between = fabsf(ego->cos_heading * other->cos_heading + ego->sin_heading * other->sin_heading);
+    float sin_between = fabsf(ego->cos_heading * other->sin_heading - ego->sin_heading * other->cos_heading);
+    float ego_half_length = ego->half_length_m + margin_m;
+    float ego_half_width = ego->half_width_m + margin_m;
+    float axes[4][2]
+        = {{ego->cos_heading, ego->sin_heading},
+           {-ego->sin_heading, ego->cos_heading},
+           {other->cos_heading, other->sin_heading},
+           {-other->sin_heading, other->cos_heading}};
+    float reach_m[4]
+        = {ego_half_length + other->half_length_m * cos_between + other->half_width_m * sin_between,
+           ego_half_width + other->half_length_m * sin_between + other->half_width_m * cos_between,
+           other->half_length_m + ego_half_length * cos_between + ego_half_width * sin_between,
+           other->half_width_m + ego_half_length * sin_between + ego_half_width * cos_between};
+    float enter_seconds = 0.0f;
+    float leave_seconds = horizon_seconds;
+    for (int axis = 0; axis < 4; axis++) {
+        float offset_m = dx * axes[axis][0] + dy * axes[axis][1];
+        float axis_speed_mps = relative_vx * axes[axis][0] + relative_vy * axes[axis][1];
+        if (fabsf(axis_speed_mps) < RISK_CONTACT_MIN_AXIS_SPEED_MPS) {
+            if (fabsf(offset_m) > reach_m[axis]) {
+                return horizon_seconds;
+            }
+            continue;
+        }
+        float signed_offset_m = copysignf(1.0f, axis_speed_mps) * offset_m;
+        enter_seconds = fmaxf(enter_seconds, (-reach_m[axis] - signed_offset_m) / fabsf(axis_speed_mps));
+        leave_seconds = fminf(leave_seconds, (reach_m[axis] - signed_offset_m) / fabsf(axis_speed_mps));
+    }
+    return enter_seconds <= leave_seconds ? enter_seconds : horizon_seconds;
+}
+
+static float compute_turning_contact_seconds(
+    const Agent *ego,
+    const Agent *other,
+    float ego_yaw_rate_radps,
+    float other_yaw_rate_radps,
+    float margin_m,
+    float horizon_seconds) {
+    float sample_seconds = horizon_seconds / RISK_CONTACT_TURN_SAMPLE_COUNT;
+    for (int sample = 1; sample < RISK_CONTACT_TURN_SAMPLE_COUNT; sample++) {
+        ContactBox ego_box = contact_box_after(ego, ego_yaw_rate_radps, sample * sample_seconds);
+        ContactBox other_box = contact_box_after(other, other_yaw_rate_radps, sample * sample_seconds);
+        if (compute_box_contact_seconds(&ego_box, &other_box, 0.0f, 0.0f, margin_m, horizon_seconds) == 0.0f) {
+            return sample * sample_seconds;
+        }
+    }
+    return horizon_seconds;
+}
+
+static inline float compute_yaw_rate_radps(const Agent *agent) {
+    return agent->sim_speed > AGENT_STOPPED_SPEED_THRESHOLD ? agent->accel_lat / agent->sim_speed_signed : 0.0f;
+}
+
+static void update_contact_seconds(
+    Drive *env,
+    const Agent *ego,
+    const Agent *other,
+    float contact_seconds[RISK_CONTACT_LEVEL_COUNT]) {
+    float horizon_seconds = env->risk_ttc_warning_seconds;
+    float dx = other->sim_x - ego->sim_x;
+    float dy = other->sim_y - ego->sim_y;
+    float reach_m = ego->radius + other->radius + 2.0f * RISK_CONTACT_MARGINS_M[0]
+        + (ego->sim_speed + other->sim_speed) * horizon_seconds;
+    if (dx * dx + dy * dy > reach_m * reach_m) {
+        return;
+    }
+    ContactBox ego_box = contact_box_after(ego, 0.0f, 0.0f);
+    ContactBox other_box = contact_box_after(other, 0.0f, 0.0f);
+    float relative_vx = other->sim_vx - ego->sim_vx;
+    float relative_vy = other->sim_vy - ego->sim_vy;
+    float ego_yaw_rate = compute_yaw_rate_radps(ego);
+    float other_yaw_rate = compute_yaw_rate_radps(other);
+    bool turning = fmaxf(fabsf(ego_yaw_rate), fabsf(other_yaw_rate)) > RISK_CONTACT_MIN_YAW_RATE_RADPS;
+    for (int level = 0; level < RISK_CONTACT_LEVEL_COUNT; level++) {
+        float margin_m = RISK_CONTACT_MARGINS_M[level];
+        float seconds
+            = compute_box_contact_seconds(&ego_box, &other_box, relative_vx, relative_vy, margin_m, horizon_seconds);
+        if (turning) {
+            seconds = fminf(
+                seconds,
+                compute_turning_contact_seconds(ego, other, ego_yaw_rate, other_yaw_rate, margin_m, horizon_seconds));
+        }
+        // margins shrink by level: no contact at this one means none at the next
+        if (seconds >= horizon_seconds) {
+            return;
+        }
+        contact_seconds[level] = fminf(contact_seconds[level], seconds);
+    }
+}
+
+static float contact_transient_risk(Drive *env, int agent_idx) {
+    Agent *agent = &env->agents[agent_idx];
+    float contact_seconds[RISK_CONTACT_LEVEL_COUNT];
+    for (int level = 0; level < RISK_CONTACT_LEVEL_COUNT; level++) {
+        contact_seconds[level] = env->risk_ttc_warning_seconds;
+    }
+    // compute_pairwise_ttc lowers TTC_IDX: here over pedestrians alone
+    agent->metrics_array[TTC_IDX] = DEFAULT_TTC;
+    agent->metrics_array[DISTANCE_TO_COLLISION_IDX] = DEFAULT_DTC;
+    for (int j = 0; j < env->num_agents; j++) {
+        int other_idx = (j < env->active_agent_count) ? env->active_agent_indices[j]
+                                                      : env->static_agent_indices[j - env->active_agent_count];
+        Agent *other = &env->agents[other_idx];
+        if (other_idx == agent_idx || other->sim_x == INVALID_POSITION || other->removed) {
+            continue;
+        }
+        if (fabsf(other->sim_z - agent->sim_z) > Z_BUFFER) {
+            continue;
+        }
+        if (other->type == PEDESTRIAN) {
+            compute_pairwise_ttc(agent, other);
+        }
+        update_contact_seconds(env, agent, other, contact_seconds);
+    }
+    float risk = RISK_PEDESTRIAN_APPROACH_WEIGHT * graded_ttc_risk(env, agent->metrics_array[TTC_IDX]);
+    for (int level = 0; level < RISK_CONTACT_LEVEL_COUNT; level++) {
+        risk = fmaxf(risk, RISK_CONTACT_WEIGHTS[level] * graded_ttc_risk(env, contact_seconds[level]));
+    }
+    return risk / RISK_GRADED_MAX;
+}
+
+static float compute_transient_risk(Drive *env, int agent_idx) {
+    Agent *agent = &env->agents[agent_idx];
+    if (env->risk_transient_mode == RISK_TRANSIENT_CONTACT) {
+        return contact_transient_risk(env, agent_idx);
+    }
+    compute_agent_ttc(env, agent_idx);
+    if (env->risk_transient_mode == RISK_TRANSIENT_GRADED) {
+        return graded_transient_risk(env, agent);
+    }
+    return agent->metrics_array[TTC_IDX] < env->risk_ttc_threshold_seconds ? 1.0f : 0.0f;
+}
+
 static void compute_risk_costs(Drive *env, int i) {
     int agent_idx = env->active_agent_indices[i];
     Agent *agent = &env->agents[agent_idx];
     float *agent_costs = &env->costs[i * RISK_COMPONENT_COUNT];
     bool latent_event = agent->metrics_array[COLLISION_IDX] > 0.0f || agent->metrics_array[OFFROAD_IDX] > 0.0f;
     // compute_rewards recomputes or resets TTC_IDX and DISTANCE_TO_COLLISION_IDX afterwards
-    compute_agent_ttc(env, agent_idx);
-    float transient_risk = (agent->metrics_array[TTC_IDX] < env->risk_ttc_threshold_seconds) ? 1.0f : 0.0f;
-    if (env->risk_transient_mode == RISK_TRANSIENT_GRADED) {
-        transient_risk = graded_transient_risk(env, agent);
-    }
+    float transient_risk = compute_transient_risk(env, agent_idx);
     // components mutually exclusive: an event step is not also a close conflict
     agent_costs[RISK_LATENT_IDX] = latent_event ? 1.0f : 0.0f;
     agent_costs[RISK_TRANSIENT_IDX] = latent_event ? 0.0f : transient_risk;

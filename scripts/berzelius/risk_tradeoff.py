@@ -13,7 +13,7 @@ import matplotlib.pyplot as plt
 
 INK, MUTED_INK, GRID = "#0b0b0b", "#52514e", "#e1e0d9"
 CONTROL_COLOR, PENALTY_COLOR, NO_PENALTY_COLOR = "#52514e", "#257de0", "#f47230"
-BASELINE_COLOR = "#00b894"
+BASELINE_COLOR, CONTACT_COLOR = "#00b894", "#4a3aa7"
 # run-name prefix before the seed, label, color, marker, label offset in points
 RUN_GROUPS = (
     ("risk_baseline_pretrained_2b_s", "Control", CONTROL_COLOR, "s", (-10, 10)),
@@ -46,6 +46,27 @@ RUN_GROUPS = (
         "Penalty kept, action-value critic",
         PENALTY_COLOR,
         "X",
+        (10, 8),
+    ),
+    (
+        "risk_fixed_state_value_pretrained_2b_w10_contact030_s",
+        "Contact score, limit 0.030",
+        CONTACT_COLOR,
+        "o",
+        (10, 8),
+    ),
+    (
+        "risk_fixed_state_value_pretrained_2b_w10_contact022_s",
+        "Contact score, limit 0.022",
+        CONTACT_COLOR,
+        "o",
+        (10, 8),
+    ),
+    (
+        "risk_fixed_state_value_pretrained_2b_w10_contact016_s",
+        "Contact score, limit 0.016",
+        CONTACT_COLOR,
+        "o",
         (10, 8),
     ),
     ("risk_baseline_pretrained_2b_penalty2_s", "Crash penalty x2", BASELINE_COLOR, "s", (10, -4)),

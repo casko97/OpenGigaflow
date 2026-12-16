@@ -430,6 +430,7 @@ class RiskThresholdMode(Enum):
 class RiskTransientCost(Enum):
     binary = 0
     graded = 1
+    contact = 2
 
 
 @dataclass

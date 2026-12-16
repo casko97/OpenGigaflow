@@ -76,11 +76,14 @@ METHODS = (
         ),
     ),
     (
-        "No critic, both penalties",
+        "No critic, new near-miss penalty",
         "#ee7fac",
         "^",
         False,
-        (("risk_baseline_pretrained_2b_penalty2_nearmiss003_s", "×2 + 0.03/s", (-9, -4)),),
+        (
+            ("risk_baseline_pretrained_2b_nearmiss_contact007_s", "0.07/s", (-9, -4)),
+            ("risk_baseline_pretrained_2b_penalty2_nearmiss_contact007_s", "×2 + 0.07/s", (-9, -4)),
+        ),
     ),
 )
 EVAL_PATTERN = "eval/selfplay_fast_*/disturbed_1000/evaluation_summary.json"

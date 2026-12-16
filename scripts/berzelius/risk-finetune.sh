@@ -11,7 +11,8 @@
 #                    crash07       no crash penalty, separate limits, crash lambda from 0.7
 #                    penalty2, penalty4, penalty8  no safety critic, collision and offroad penalties x2, x4, x8
 #                    nearmiss003, nearmiss01       no safety critic, reward -0.03, -0.1 per second of near-miss score 1
-#                    penalty2_nearmiss003          no safety critic, penalties x2 and -0.03 per second together
+#                    nearmiss_contact007           no safety critic, reward -0.07 per second of contact near-miss score 1
+#                    penalty2_nearmiss_contact007  the same with collision and offroad penalties x2
 #                    scratch_contact070, scratch_contact035  from a random policy, 4B steps, lambda from 0.01 and at most
 #                                  0.2, contact near-miss score, shared limit 0.070, 0.035
 #                    action_value  crash penalty kept, shared limit 0.065, action-value risk critic
@@ -64,8 +65,10 @@ for arm in $ARMS; do
         penalty2 | penalty4 | penalty8) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm train_args=("env.hazard_penalty_scale=${arm#penalty}") ;;
         nearmiss003) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm train_args=(env.near_miss_penalty_per_second=0.03) ;;
         nearmiss01) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm train_args=(env.near_miss_penalty_per_second=0.1) ;;
-        penalty2_nearmiss003) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm
-            train_args=(env.hazard_penalty_scale=2 env.near_miss_penalty_per_second=0.03) ;;
+        nearmiss_contact007) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm
+            train_args=(env.near_miss_penalty_per_second=0.07 risk.transient_cost=contact) ;;
+        penalty2_nearmiss_contact007) risk_arm=baseline time_limit=2:00:00 tag=2b_$arm
+            train_args=(env.hazard_penalty_scale=2 env.near_miss_penalty_per_second=0.07 risk.transient_cost=contact) ;;
         scratch_contact070 | scratch_contact035) from_scratch=1 time_limit=5:30:00 tag=$arm
             cost_limit=0.${arm#scratch_contact} train_args=("${scratch_args[@]}") ;;
         eval083) ;;

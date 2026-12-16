@@ -115,6 +115,7 @@ static void init_reward_env(Drive *env, Agent *agent, Log *log, int *active, flo
     env->active_agent_count = 1;
     env->dt = 0.1f;
     env->reward_goal = 2.0f;
+    env->hazard_penalty_scale = 1.0f;
     env->simulation_mode = SIMULATION_MODE_GIGAFLOW;
     env->num_goals = 3;
     agent->goal_count = 3;
@@ -143,6 +144,46 @@ static int test_reward_excludes_hazard_terms(void) {
     EXPECT_NEAR(log.reward_offroad, 0.0f, 1e-5f);
     EXPECT_NEAR(log.collision_rate, 1.0f, 1e-5f);
     EXPECT_NEAR(log.offroad_rate, 1.0f, 1e-5f);
+    return 0;
+}
+
+static int test_hazard_penalty_scale_multiplies_both_hazard_terms(void) {
+    Drive env;
+    Agent agent;
+    Log log;
+    int active[1];
+    float reward[1] = {0};
+
+    init_reward_env(&env, &agent, &log, active, reward);
+    env.hazard_penalty_scale = 4.0f;
+    agent.sim_speed = 10.0f;
+    agent.metrics_array[COLLISION_IDX] = 1.0f;
+    agent.metrics_array[OFFROAD_IDX] = 1.0f;
+    compute_rewards(&env, 0);
+    EXPECT_NEAR(log.reward_collision, -4.0f * (3.0f + 1.0f), 1e-5f);
+    EXPECT_NEAR(log.reward_offroad, -4.0f * 4.0f, 1e-5f);
+    EXPECT_NEAR(env.rewards[0], -32.0f, 1e-5f);
+    return 0;
+}
+
+static int test_near_miss_penalty_charges_the_transient_risk_per_second(void) {
+    Drive env;
+    Agent agent;
+    Log log;
+    int active[1];
+    float reward[1] = {0};
+    float costs[RISK_COMPONENT_COUNT] = {0};
+
+    init_reward_env(&env, &agent, &log, active, reward);
+    env.costs = costs;
+    costs[RISK_LATENT_IDX] = 1.0f;
+    costs[RISK_TRANSIENT_IDX] = 0.5f;
+    compute_rewards(&env, 0);
+    float reward_without_penalty = env.rewards[0];
+    env.rewards[0] = 0.0f;
+    env.near_miss_penalty_per_second = 2.0f;
+    compute_rewards(&env, 0);
+    EXPECT_NEAR(env.rewards[0], reward_without_penalty - 2.0f * 0.1f * 0.5f, 1e-5f);
     return 0;
 }
 
@@ -672,6 +713,8 @@ int main(void) {
     RUN_TEST(test_near_misses_merge_flicker_and_exclude_collisions);
     RUN_TEST(test_risk_costs_components);
     RUN_TEST(test_risk_graded_transient_cost);
+    RUN_TEST(test_hazard_penalty_scale_multiplies_both_hazard_terms);
+    RUN_TEST(test_near_miss_penalty_charges_the_transient_risk_per_second);
     RUN_TEST(test_reward_goal_speed_gating);
     RUN_TEST(test_reward_coef_goal_speed_pinned);
     RUN_TEST(test_partner_obs_relative_velocity);

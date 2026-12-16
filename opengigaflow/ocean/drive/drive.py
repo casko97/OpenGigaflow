@@ -57,6 +57,8 @@ class Drive(opengigaflow.VecEnv):
         risk_ttc_warning_seconds=3.0,
         risk_proximity_distance_m=4.0,
         exclude_hazard_rewards=False,
+        hazard_penalty_scale=1.0,
+        near_miss_penalty_per_second=0.0,
         disable_stop_sign_infractions=False,
         traffic_light_green_min_s=3.0,
         traffic_light_yellow_min_s=2.0,
@@ -251,6 +253,8 @@ class Drive(opengigaflow.VecEnv):
         self.risk_ttc_warning_seconds = float(risk_ttc_warning_seconds)
         self.risk_proximity_distance_m = float(risk_proximity_distance_m)
         self.exclude_hazard_rewards = bool(exclude_hazard_rewards)
+        self.hazard_penalty_scale = float(hazard_penalty_scale)
+        self.near_miss_penalty_per_second = float(near_miss_penalty_per_second)
         self.disable_stop_sign_infractions = bool(disable_stop_sign_infractions)
         self.traffic_light_green_min_s = float(traffic_light_green_min_s)
         self.traffic_light_yellow_min_s = float(traffic_light_yellow_min_s)
@@ -563,6 +567,8 @@ class Drive(opengigaflow.VecEnv):
             "risk_ttc_warning_seconds": self.risk_ttc_warning_seconds,
             "risk_proximity_distance_m": self.risk_proximity_distance_m,
             "exclude_hazard_rewards": self.exclude_hazard_rewards,
+            "hazard_penalty_scale": self.hazard_penalty_scale,
+            "near_miss_penalty_per_second": self.near_miss_penalty_per_second,
             "disable_stop_sign_infractions": self.disable_stop_sign_infractions,
             "traffic_light_green_min_s": self.traffic_light_green_min_s,
             "traffic_light_yellow_min_s": self.traffic_light_yellow_min_s,

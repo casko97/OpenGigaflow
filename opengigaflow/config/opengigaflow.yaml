@@ -142,6 +142,10 @@ env:
   reward_goal: 1.0
   reward_collision: 1.5
   reward_offroad: 1.5
+  # Multiplies the applied collision and offroad penalties; the coefficients the policy observes stay unscaled
+  hazard_penalty_scale: 1.0
+  # Reward lost per second at a near-miss score of 1 (the transient risk of the risk section, risk.enabled or not)
+  near_miss_penalty_per_second: 0.0
   reward_stop_line: 1.0
   reward_comfort: 0.05
   reward_lane_align: 0.025

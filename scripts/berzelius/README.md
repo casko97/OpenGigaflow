@@ -9,6 +9,7 @@ Costs below are the maximum, in thin-node GPU-h. The project account is shared a
 | 1. GPU check: unit tests, plus 15 epochs each with risk off, state-value + EWAF, and action-value + EWAF | `sbatch -A berzelius-2026-211 scripts/berzelius/risk-gpu-check.sh` | 1 |
 | 2. Baselines: risk off, and the critic trained with λ off, each on one fat GPU like `one-gpu-load-profiling.sh` (dry run first) | `bash scripts/berzelius/risk-baselines.sh` (1.5B steps, 6 h), then the same with `CONFIRM=1` | 12 per job (1 fat GPU x 6 h) |
 | 3. λ on vs off (dry run first) | `COST_LIMIT=<from step 2> bash scripts/berzelius/risk-sweep.sh`, then the same with `CONFIRM=1` | 48 per job; 240 with the defaults |
+| Fine-tuning variants from the pretrained policy, with the disturbed eval (dry run first) | `ARMS="penalty4 nearmiss003" bash scripts/berzelius/risk-finetune.sh`, then the same with `CONFIRM=1` | about 4-5 per run |
 | Eval of a finished run | `RUN_NAME=<run> sbatch -A berzelius-2026-211 scripts/berzelius/risk-eval.sh` | 2 |
 
 Compare the runs with `python scripts/berzelius/risk_summary.py experiments/<run> ...`. It prints, for each run:

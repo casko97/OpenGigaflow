@@ -209,6 +209,8 @@ struct Drive {
     float risk_ttc_warning_seconds;
     float risk_proximity_distance_m;
     int exclude_hazard_rewards;
+    float hazard_penalty_scale;
+    float near_miss_penalty_per_second;
     int disable_stop_sign_infractions;
     float traffic_light_green_min_s;  // training cycles: green ~ U(min, TL_DEFAULT_GREEN_DURATION)
     float traffic_light_yellow_min_s; // training cycles: yellow ~ U(min, max)
@@ -4319,7 +4321,7 @@ static void compute_rewards(Drive *env, int i) {
         // grows with speed (-2 extra at 20 m/s), so braking before an unavoidable collision pays
         float reward_collision = env->exclude_hazard_rewards
             ? 0.0f
-            : -(agent->reward_coefs[REWARD_COEF_COLLISION] + 0.1f * agent->sim_speed);
+            : -env->hazard_penalty_scale * (agent->reward_coefs[REWARD_COEF_COLLISION] + 0.1f * agent->sim_speed);
         env->rewards[i] += reward_collision;
         agent_log->collision_rate = 1.0f;
         agent_log->pedestrian_collision_rate
@@ -4328,10 +4330,17 @@ static void compute_rewards(Drive *env, int i) {
     }
 
     if (agent->metrics_array[OFFROAD_IDX] > 0.0f) {
-        float reward_offroad = env->exclude_hazard_rewards ? 0.0f : -agent->reward_coefs[REWARD_COEF_OFFROAD];
+        float reward_offroad = env->exclude_hazard_rewards
+            ? 0.0f
+            : -env->hazard_penalty_scale * agent->reward_coefs[REWARD_COEF_OFFROAD];
         env->rewards[i] += reward_offroad;
         agent_log->offroad_rate = 1.0f;
         agent_log->reward_offroad += reward_offroad;
+    }
+
+    if (env->near_miss_penalty_per_second > 0.0f) {
+        float transient_risk = env->costs[i * RISK_COMPONENT_COUNT + RISK_TRANSIENT_IDX];
+        env->rewards[i] -= env->near_miss_penalty_per_second * env->dt * transient_risk;
     }
 
     if (agent->metrics_array[RED_LIGHT_IDX] > 0.0f) {
@@ -5208,7 +5217,7 @@ void c_step(Drive *env) {
             continue;
         }
         compute_metrics(env, agent_idx, i);
-        if (env->risk_costs_enabled) {
+        if (env->risk_costs_enabled || env->near_miss_penalty_per_second > 0.0f) {
             compute_risk_costs(env, i);
         }
         compute_rewards(env, i);

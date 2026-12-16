@@ -525,6 +525,15 @@ static int my_init(Drive *env, PyObject *kwargs) {
         return -1;
     }
     env->exclude_hazard_rewards = (int) unpack(kwargs, "exclude_hazard_rewards");
+    env->hazard_penalty_scale = (float) unpack(kwargs, "hazard_penalty_scale");
+    env->near_miss_penalty_per_second = (float) unpack(kwargs, "near_miss_penalty_per_second");
+    if (!(env->hazard_penalty_scale >= 0.0f) || !isfinite(env->hazard_penalty_scale)
+        || !(env->near_miss_penalty_per_second >= 0.0f) || !isfinite(env->near_miss_penalty_per_second)) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "hazard_penalty_scale and near_miss_penalty_per_second must be finite and at least 0");
+        return -1;
+    }
     env->disable_stop_sign_infractions = (int) unpack(kwargs, "disable_stop_sign_infractions");
     env->traffic_light_green_min_s = (float) unpack(kwargs, "traffic_light_green_min_s");
     env->traffic_light_yellow_min_s = (float) unpack(kwargs, "traffic_light_yellow_min_s");

@@ -241,6 +241,8 @@ class DriveEnvConfig:
     reward_goal: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)
     reward_collision: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)
     reward_offroad: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)
+    hazard_penalty_scale: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 1.0)
+    near_miss_penalty_per_second: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
     reward_stop_line: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)
     reward_comfort: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)
     reward_lane_align: float = _constrained_field(FINITE_NUMBER_CONSTRAINT)

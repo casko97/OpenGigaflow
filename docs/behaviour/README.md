@@ -1,6 +1,7 @@
 # Driver behaviour and realism analysis: analysis and plan
 
-Status: proposal, 2026-12-18. Nothing here is implemented yet.
+Status: proposal, 2026-12-18. Nothing here is implemented as a package yet; first versions of the conflict and
+replay measures exist in `scripts/risk_analysis/`.
 
 This proposes a new analysis repository (working name `driver-behaviour-analysis`) with two parts:
 
@@ -94,7 +95,7 @@ results in [docs/risk/RESULTS.md](../risk/RESULTS.md)).
 **Method.**
 
 - **Time to contact** per car and step: the time until its box touches another road user's box, both moving at
-  constant speed and turn rate, boxes grown by 0.3 m (1 m for pedestrians). The partner with the smallest time is
+  constant speed and turn rate, boxes grown by 0.3 m (pedestrians too). The partner with the smallest time is
   the conflict partner.
 - **Conflict:** starts (onset) at the first step where a car moving above 1 m/s gets a time to contact below a
   threshold, after at least one step above it; ends when it goes back above. Two thresholds, 3 s and 2 s: the 3 s
@@ -109,8 +110,9 @@ results in [docs/risk/RESULTS.md](../risk/RESULTS.md)).
 
 **What it showed.** Two policies with the same crash rate and the same approach speed differed only here: one was
 more often already braking when a conflict started (48% vs 44% at 2 s), braked at a higher time to contact, and
-had fewer conflicts escalating below 0.5 s (−29%), without braking harder. Aggregate measures (crash rate, mean TTC,
-following gap) did not show that difference. This is the kind of behaviour statistic the project is about.
+had fewer conflicts escalating below 0.5 s (−29%), without braking harder. The aggregate replay measures below
+showed that the two differed (less time near contact, shorter following gap for the critic), but not how. This is
+the kind of behaviour statistic the project is about.
 
 **What it needs to become part of the battery:**
 
@@ -120,6 +122,53 @@ following gap) did not show that difference. This is the kind of behaviour stati
 - the same computation on human tracks, after the same smoothing, so the human range can be given; for drone
   data the box margins and braking threshold must be checked against tracking noise;
 - unit tests with hand-built conflicts (known onset, known braking time).
+
+### Replay measures used so far
+
+The paired replay comparisons for the risk critic (`scripts/risk_analysis/compare.py`) use three more groups of
+measures. They were defined for that study, not validated, and are the starting point for the battery.
+
+**Common rules.** Each car is analysed from the third recorded step until its first infraction (collision,
+off-road, red light, stop sign). Cars that are themselves disturbed (blind or phantom-braking at any time) are left
+out. Rates are per 1000 analysed cars, or per analysed step for time shares. Two runs are compared on the same
+scenarios; 95% intervals come from 1000 resamples of the scenarios. Recordings are at 0.3 s steps.
+
+**Crash classification.** For each crash of an analysed car:
+
+| Field | Definition |
+|---|---|
+| Partner | the road user at the same height (within 1.7 m) with the smallest box gap at the crash step |
+| Type | from the step before the crash, with `f` = direction to the partner along the car's heading and `h` = cosine between the two headings: pedestrian *pop-up* if the pedestrian existed for at most 3 s before the crash, else *pedestrian, seen early*; then *hit from behind* (`f` < −0.7), *head-on* (`h` < −0.7), *same direction, partner ahead* (`h` > 0.7 and `f` > 0.7), *same direction, side* (`h` > 0.7), else *crossing* |
+| At fault | the simulator's at-fault flag for that crash |
+| Partner blind / phantom-braking | the partner had that disturbance at any step in the 3 s before the crash |
+| Undisturbed vehicle | a vehicle partner with neither disturbance |
+| Own speed | the car's speed at the step before the crash, in bands below 1, 1-5 and at least 5 m/s |
+
+**Close calls** (share of analysed steps):
+
+| Measure | Definition |
+|---|---|
+| Time < 1.5 s from contact | time to contact (boxes grown by 0.3 m, constant speed and turn rate) below 1.5 s |
+| Within 0.6 m | the same with boxes grown by 0.6 m |
+| Gap < 0.5 m while moving | actual box gap to the nearest road user below 0.5 m while the car moves above 1 m/s |
+| Old TTC < 1.5 s | the earlier score's TTC: closest-corner distance over closing speed along the line between centres, ignoring partners directly behind or heading the other way |
+| Old flagged but clear | old TTC below 1.5 s while the 0.6 m contact time stays at 3 s or more: what the old measure flags that passes clear |
+| Mean old / contact score | the two near-miss scores used as training costs, averaged per step |
+
+**Driving style:**
+
+| Measure | Definition |
+|---|---|
+| Time gap to the car ahead | sampled every 0.9 s while the car moves above 3 m/s: bumper gap to the nearest vehicle ahead in the same direction (heading cosine above 0.9, within 1.5 m laterally, gap below 40 m), divided by own speed |
+| Speed near pedestrians | own speed at steps with a pedestrian 0-25 m ahead and within 6 m laterally |
+| Speed | own speed at every analysed step |
+| Distance per car | speed times 0.3 s, summed over the analysed steps |
+
+**What they showed and where they fall short.** Total crashes, close-call time, distance and following gap were
+stable across seeds and separated the methods. Crash types were not: with 240 scenarios and one or two seeds, their
+differences changed sign between seeds and on new scenarios, so the battery should report them with seed-level
+spread and enough scenarios. The thresholds (3 s window for blindness, 0.7 for the type angles, 40 m for following)
+are first choices and need the same tests and human comparison as the conflict statistic.
 
 The statistics from headway to PET need no map annotation and can be built first. Gap acceptance, merges and yielding need
 **conflict points and priority**, which is the main new modelling work:

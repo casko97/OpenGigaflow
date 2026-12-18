@@ -120,7 +120,7 @@ compared with the same-seed control. Crash rates are per 1000 cars, with 95% CIs
 ## What happens inside conflicts
 
 A **conflict** starts (onset) when a car moving above 1 m/s gets a predicted time to contact below a threshold
-(3 s or 2 s; boxes grown by 0.3 m, 1 m for pedestrians), and ends when it goes back above it. Braking means at least
+(3 s or 2 s; boxes grown by 0.3 m, pedestrians too), and ends when it goes back above it. Braking means at least
 1 m/s² of deceleration; "already braking at onset" counts braking in the 1.5 s before onset. About 270,000-290,000
 conflicts per run at 3 s and 110,000-140,000 at 2 s, 3 seeds.
 

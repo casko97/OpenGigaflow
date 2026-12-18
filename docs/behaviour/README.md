@@ -39,7 +39,7 @@ The risk-critic work already used this kind of analysis, as scratch code (not in
 | Per-step agent state in a replay | `agent_f32`: x, y, z, heading, length, width, speed, steer, long./lat. acceleration, long./lat. jerk; `agent_i32`: id, type, active, current lane index, partner-blindness and phantom-braking flags; `metrics_f32`: collision, at-fault, TTC, ...; `traffic_i16`: light states | no route; map topology only in the `.bin`, not in the replay header |
 | Map topology | `.bin` road elements have entries/exits; traffic controls have `junction_id` and types incl. yield and stop signs | no explicit conflict zones between junction lanes |
 | Human driving in the simulator | `nuplan_multi/single`, `womd_multi/single` benchmarks replay logs (`simulation_mode: replay`), with the logged trajectory as a ghost | data present here: one nuPlan scenario; WOMD and nuPlan sets must be fetched; short horizons (WOMD 9.1 s) |
-| Behaviour analysis | scratch `compare.py`, `rear.py`, `nm.c`: crash types, contact-time near misses, time gap to the car ahead, speed near pedestrians | ad hoc definitions, no tests, no human data, CARLA towns only |
+| Behaviour analysis | `scripts/risk_analysis/`: `compare.py` (crash types, contact-time near misses, time gap to the car ahead, speed near pedestrians) and `conflicts.py` (conflict response, below) | working analysis code, no tests, no human data, CARLA towns only, replays at 0.3 s steps |
 | WOSAC metrics | PufferDrive `pufferlib/ocean/benchmark/` (local checkout at `~/phd-code/PufferDrive`): a PyTorch port of Waymo's metrics with tests, the 2024 challenge configuration, and an importer for rollouts saved as `.pkl` | not connected to OpenGigaflow; OpenGigaflow evaluation is deterministic, so it cannot yet produce 32 different rollouts per scene |
 
 The self-play benchmarks run on the 8 CARLA towns, which have no human traffic. So today we can compare policies
@@ -78,13 +78,50 @@ long, easy stretches don't drown the critical moments.
 | Standstill gap, start-up delay | queues | gap when both stopped; delay from leader starting to follower starting | lane only |
 | Time-to-collision (TTC), TET, TIT | any pair | oriented boxes, constant velocity; min per episode, time exposed below 1.5 s / 3 s and the time-integrated deficit | no |
 | Deceleration rate to avoid crash (DRAC), maximum required deceleration (MRD) | following, crossing | deceleration needed to stop before the conflict point or match the leader's speed; maximum per episode | no |
+| Conflict response | any pair whose time to contact drops below a threshold | braking before onset, braking delay, time to contact at braking, escalation, hard braking, crash outcome; see below | no |
 | Post-encroachment time (PET) | crossing and merging paths | time between the first agent leaving the shared area and the second entering it | no, if the area comes from the swept footprints |
 | Gap acceptance and critical gap | unprotected left turns, yield/stop entries, merges | for each minor-stream decision, the offered gaps/lags at the conflict point and whether they were taken; logistic fit, critical gap = 50 % point (maximum likelihood, bootstrap CI over episodes) | yes: conflict point and priority |
 | Merge behaviour | on-ramps (exiD; CARLA Town04/06) | merge position along the acceleration lane, accepted lead and lag gaps, speed difference to the target lane | yes |
 | Yielding timing | conflicts with priority vehicles and pedestrians | when the yielding agent starts braking relative to the other's arrival; who goes first; minimum distance | yes, for priority |
 | Speed and comfort | free driving, curves | speed relative to the limit; longitudinal and lateral acceleration and jerk percentiles | lane and speed limit |
 
-The first four groups need no map annotation and can be built first. Gap acceptance, merges and yielding need
+### Conflict response: the first statistic we have
+
+TTC and DRAC summarise how close a conflict got; they don't say how the driver responded. The conflict-response
+statistic does, and a first version already exists (`scripts/risk_analysis/conflicts.py`, used for the risk-critic
+results in [docs/risk/RESULTS.md](../risk/RESULTS.md)).
+
+**Method.**
+
+- **Time to contact** per car and step: the time until its box touches another road user's box, both moving at
+  constant speed and turn rate, boxes grown by 0.3 m (1 m for pedestrians). The partner with the smallest time is
+  the conflict partner.
+- **Conflict:** starts (onset) at the first step where a car moving above 1 m/s gets a time to contact below a
+  threshold, after at least one step above it; ends when it goes back above. Two thresholds, 3 s and 2 s: the 3 s
+  one also catches routine approaches (about half never involve braking), the 2 s one only sharper conflicts.
+- **Per conflict:** braking (deceleration of at least 1 m/s²) already in the 1.5 s before onset; delay from onset to
+  braking; time to contact when braking starts; deceleration in the first second; hard braking (at least 3 m/s²);
+  minimum time to contact; whether it reaches 1.5 s and 0.5 s (escalation); whether it ends in a crash; speed at
+  onset.
+- **Split by partner:** vehicle ahead, vehicle behind, vehicle to the side, pedestrian. Braking only helps when
+  the partner is ahead.
+- **Comparison:** paired scenarios, 95% intervals from resampling scenarios.
+
+**What it showed.** Two policies with the same crash rate and the same approach speed differed only here: one was
+more often already braking when a conflict started (48% vs 44% at 2 s), braked at a higher time to contact, and
+had fewer conflicts escalating below 0.5 s (−29%), without braking harder. Aggregate measures (crash rate, mean TTC,
+following gap) did not show that difference. This is the kind of behaviour statistic the project is about.
+
+**What it needs to become part of the battery:**
+
+- recordings at the native time step: at 0.3 s steps, braking delays come in 0.3 s units and the delay differences
+  between policies disappeared at the 2 s threshold;
+- a reaction measure that doesn't depend on a deceleration threshold (for example the time of the jerk peak);
+- the same computation on human tracks, after the same smoothing, so the human range can be given; for drone
+  data the box margins and braking threshold must be checked against tracking noise;
+- unit tests with hand-built conflicts (known onset, known braking time).
+
+The statistics from headway to PET need no map annotation and can be built first. Gap acceptance, merges and yielding need
 **conflict points and priority**, which is the main new modelling work:
 
 - in the simulator: intersect the centrelines of junction lanes that share a `junction_id` (or whose polylines
@@ -183,7 +220,7 @@ example a behaviour-cloning term or a log-replay reward) would be new training w
 | # | Work | Output | Size (rough) | Depends on |
 |---|---|---|---|---|
 | 1 | Repo skeleton (package, tests, CI, formatting) and the trajectory table with its simulator-replay reader | `driver-behaviour-analysis` repo | 3-4 days | none |
-| 2 | Map-free statistics: THW, DHW, standstill gap, start-up delay, TTC/TET/TIT, DRAC/MRD, path-based PET, speed and comfort; episode extraction | statistics module with unit tests | 1 week | 1 |
+| 2 | Map-free statistics: THW, DHW, standstill gap, start-up delay, TTC/TET/TIT, DRAC/MRD, conflict response (starting from `scripts/risk_analysis/conflicts.py`), path-based PET, speed and comfort; episode extraction | statistics module with unit tests | 1 week | 1 |
 | 3 | Human data readers: highD, inD, exiD CSVs; nuPlan/WOMD log trajectories and map context from `.bin` | readers, cached tables | 3-4 days, plus data access | 1; data licences |
 | 4 | Conflict points and priority: from `.bin` lanes/junctions/signs in the simulator, from maps or paths in inD/exiD | conflict-zone module with tests on a CARLA junction | 1-1.5 weeks | 1, 3 |
 | 5 | Gap acceptance, merges, yielding: decision-episode extraction, logistic critical-gap fit with bootstrap | statistics module with tests | 1 week | 4 |

@@ -23,3 +23,15 @@ What to read off each step:
 - **Step 1:** whether every run finishes, the SPS of the two risk runs relative to `risk_off`, and the peak GPU memory. The check runs at the training runs' per-rank scale. If it runs out of memory on 40 GB, run training on fat nodes instead: add `-C fat` to the `sbatch` line (fat costs 2 GPU-h per hour, so halve `--gpus` to keep the cost) and set `MAX_MINIBATCH=131072`.
 - **Step 2:** whether `critic_only` reaches positive `risk_critic_explained_variance_latent`, and where `risk_estimate` settles. That value sets `COST_LIMIT` for step 3.
 - **Before step 3:** set `TOTAL_TIMESTEPS` (default 2e9) from step 1's SPS so that a run finishes within its wall time. Submitting the same `RUN_NAME` again resumes the run from its `trainer_state.pt`.
+
+## nuPlan Val14 co-simulation
+
+The nuPlan closed-loop eval (`scripts/slurm/eval_nuplan.sh`), set up for Berzelius. It reads the shared nuPlan copy in `/proj/common-datasets/nuPlan/v1.1`, using the val logs in `splits/val/` and the maps. Everything else goes in `/proj/rpl-soro/users/x_carsk/nuplan_cosim` (`COSIM_ROOT`). The conda env is packed into a single file because the project's file quota is nearly full. The planner runs on CPU, so these jobs use `berzelius-cpu`, where 16 cores cost 1 GPU-h per hour.
+
+| Step | Command | Cost |
+|---|---|---|
+| Once: build CaRL's `carl_nuplan` env (CPU torch), check that the planner imports in it, and pack it to `envs/carl_nuplan.tar.gz` | `sbatch -A berzelius-2026-211 scripts/berzelius/nuplan-env-build.sh` | 2 |
+| Once: convert the four city maps to `city_bins/nuplan__<map>.bin` with py123d and py123d_flow | `sbatch -A berzelius-2026-211 scripts/berzelius/nuplan-city-bins.sh` | 2 |
+| Val14 eval of one run, reactive and non-reactive | `RUN_DIR=experiments/<run> sbatch -A berzelius-2026-211 scripts/berzelius/nuplan-val14-eval.sh` | 8 per hour (one whole CPU node) |
+
+For a 10-scenario smoke test, prefix the eval with `WORKER=sequential LIMIT_TOTAL_SCENARIOS=10 EVAL_TAG=_smoke`. That takes about 10 minutes per challenge. Results go to `$RUN_DIR/eval/nuplan_val14[_nonreactive]_*`, as `overview.csv` (CLS and sub-metrics) and `scenarios.csv` (one row per scenario).

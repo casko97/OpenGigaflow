@@ -9,8 +9,9 @@
 #   ARMS (required)  default           risk off, the released recipe
 #                    penalty           no critic; collision and offroad penalties x2 plus -0.07 per second of contact
 #                                      near-miss score 1
-#                    critic            crash penalty kept; state-value critic on the contact score, limit 0.030, PID
-#                                      lambda (P 0.05, D 0.5) from and never below 0.05, at most 0.2
+#                    critic            crash penalty kept; state-value critic on the contact score, fit on half of each
+#                                      rollout's segments, limit 0.030, PID lambda (P 0.05, D 0.5) from and never below
+#                                      0.05, at most 0.2
 #                    critic_nopenalty  the critic with the collision and offroad penalties out of the reward; lambda from
 #                                      and never below 0.1, at most 0.5
 #   SEEDS ("1")                 e.g. "1 2"
@@ -44,8 +45,9 @@ export TOTAL_TIMESTEPS MAX_MINIBATCH=131072 CHECKPOINT_INTERVAL=25 EVAL=0 PRETRA
 snapshot_args=(train.snapshot_interval=250)
 budget_label=$((TOTAL_TIMESTEPS / 1000000000))b
 [ $((TOTAL_TIMESTEPS % 1000000000000)) != 0 ] || budget_label=$((TOTAL_TIMESTEPS / 1000000000000))t
-critic_args=(risk.latent_weight=10 risk.transient_cost=contact risk.lagrangian.lambda_learning_rate=0.003
-    risk.lagrangian.proportional_gain=0.05 risk.lagrangian.derivative_gain=0.5 risk.lagrangian.gap_smoothing_alpha=0.3)
+critic_args=(risk.latent_weight=10 risk.transient_cost=contact risk.fit_fraction=0.5
+    risk.lagrangian.lambda_learning_rate=0.003 risk.lagrangian.proportional_gain=0.05 risk.lagrangian.derivative_gain=0.5
+    risk.lagrangian.gap_smoothing_alpha=0.3)
 disturbed_args=(eval.num_scenarios=1000 eval.output_subdir=disturbed_1000 env.dt=0.3 env.scenario_length=400
     env.partner_blindness_prob=0.05 env.partner_blindness_prob_min=0.05 env.partner_blindness_trigger_prob=1.0
     env.phantom_braking_prob=0.1 env.phantom_braking_trigger_prob=0.03 env.scripted_pedestrian_ratio=0.3

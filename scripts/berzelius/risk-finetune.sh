@@ -17,6 +17,7 @@
 #                                  0.2, contact near-miss score, shared limit 0.070, 0.035
 #                    scratch_pid_floor  from a random policy, 4B steps, contact score, limit 0.030, PID lambda
 #                                  (P 0.05, D 0.5) from and never below 0.05, at most 0.2; snapshots every 20 epochs
+#                    scratch_pid_floor_fit05  the same, with the critic fit on half of each rollout's segments
 #                    action_value  crash penalty kept, shared limit 0.065, action-value risk critic
 #                    eval083       only the disturbed eval of the finished limit-0.083 run
 #   SEEDS ("1")      e.g. "2 3"
@@ -79,6 +80,8 @@ for arm in $ARMS; do
             cost_limit=0.${arm#scratch_contact} train_args=("${scratch_args[@]}") ;;
         scratch_pid_floor) from_scratch=1 time_limit=5:30:00 tag=contact030_pid_floor
             cost_limit=0.030 train_args=("${pid_floor_args[@]}") ;;
+        scratch_pid_floor_fit05) from_scratch=1 time_limit=5:30:00 tag=contact030_pid_floor_fit05
+            cost_limit=0.030 train_args=("${pid_floor_args[@]}" risk.fit_fraction=0.5) ;;
         eval083) ;;
         *) echo "unknown arm '$arm'" >&2; exit 2 ;;
     esac

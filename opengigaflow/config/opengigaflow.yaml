@@ -289,6 +289,10 @@ risk:
   gae_lambda: 0.95
   learning_rate: 0.0003
   update_epochs: 1
+  # Share of each rollout's segments the critic is fit on, drawn at random every update
+  fit_fraction: 1.0
+  # torch.compile the critic too when train.compile is set
+  compile: true
   # Causal TCN over the last history_steps observations; block i uses dilation 2^i
   history_steps: 5
   tcn_channels: [32, 16]
@@ -299,6 +303,13 @@ risk:
     lambda_initial: 1.0
     # Per rollout: lambda += rate * min((risk - threshold) / threshold, 1), kept in [0, lambda_max]
     lambda_learning_rate: 0.03
+    # PID lambda (Stooke et al., 2020): integral (the rule above) + proportional_gain * gap + derivative_gain * its rise,
+    # on the EWMA(gap_smoothing_alpha) of the relative gap; P and D act only above the limit. Both 0: integral only
+    proportional_gain: 0.0
+    derivative_gain: 0.0
+    gap_smoothing_alpha: 0.3
+    # Floor of lambda and its integral: below the limit lambda drains to here, not to 0
+    lambda_min: 0.0
     # Bounds the risk share of the actor advantage at lambda_max / (1 + lambda_max); null leaves lambda unbounded
     lambda_max: null
     # fixed: cost_limit. ewma: (1 - ewma_tightening) * EWMA forecast of the rollout's mean risk, from cost_limit.
@@ -329,6 +340,10 @@ risk:
       forecast_alpha: 0.1
       lambda_initial: 0.1
       lambda_learning_rate: 0.05
+      proportional_gain: 0.0
+      derivative_gain: 0.0
+      gap_smoothing_alpha: 0.3
+      lambda_min: 0.0
       lambda_max: null
 train:
   seed: 42
@@ -371,6 +386,8 @@ train:
   # First epochs that train only the value network and the risk critic: the policy and lambda stay fixed
   policy_warmup_epochs: 0
   checkpoint_interval: 50
+  # Epochs between model copies kept in <data_dir>/snapshots; null keeps only the latest model
+  snapshot_interval: null
   # auto = vec.num_envs * env.num_agents * bptt_horizon
   batch_size: auto
   # Lower bound on the batch size in transitions. Null means no lower bound.

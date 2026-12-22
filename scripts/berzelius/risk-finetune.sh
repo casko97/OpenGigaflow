@@ -15,6 +15,8 @@
 #                    penalty2_nearmiss_contact007  the same with collision and offroad penalties x2
 #                    scratch_contact070, scratch_contact035  from a random policy, 4B steps, lambda from 0.01 and at most
 #                                  0.2, contact near-miss score, shared limit 0.070, 0.035
+#                    scratch_pid_floor  from a random policy, 4B steps, contact score, limit 0.030, PID lambda
+#                                  (P 0.05, D 0.5) from and never below 0.05, at most 0.2; snapshots every 20 epochs
 #                    action_value  crash penalty kept, shared limit 0.065, action-value risk critic
 #                    eval083       only the disturbed eval of the finished limit-0.083 run
 #   SEEDS ("1")      e.g. "2 3"
@@ -36,6 +38,10 @@ separate_args=("${lambda_args[@]}" risk.lagrangian.crash.enabled=true risk.lagra
     risk.lagrangian.crash.lambda_learning_rate=0.05)
 scratch_args=(risk.lagrangian.lambda_initial=0.01 risk.lagrangian.lambda_learning_rate=0.003
     risk.lagrangian.lambda_max=0.2 risk.latent_weight=10 risk.transient_cost=contact)
+pid_floor_args=(risk.lagrangian.lambda_initial=0.05 risk.lagrangian.lambda_min=0.05
+    risk.lagrangian.lambda_learning_rate=0.003 risk.lagrangian.lambda_max=0.2 risk.lagrangian.proportional_gain=0.05
+    risk.lagrangian.derivative_gain=0.5 risk.lagrangian.gap_smoothing_alpha=0.3 risk.latent_weight=10
+    risk.transient_cost=contact train.snapshot_interval=20)
 disturbed_args=(eval.num_scenarios=1000 eval.output_subdir=disturbed_1000 env.dt=0.3 env.scenario_length=400
     env.partner_blindness_prob=0.05 env.partner_blindness_prob_min=0.05 env.partner_blindness_trigger_prob=1.0
     env.phantom_braking_prob=0.1 env.phantom_braking_trigger_prob=0.03 env.scripted_pedestrian_ratio=0.3
@@ -71,6 +77,8 @@ for arm in $ARMS; do
             train_args=(env.hazard_penalty_scale=2 env.near_miss_penalty_per_second=0.07 risk.transient_cost=contact) ;;
         scratch_contact070 | scratch_contact035) from_scratch=1 time_limit=5:30:00 tag=$arm
             cost_limit=0.${arm#scratch_contact} train_args=("${scratch_args[@]}") ;;
+        scratch_pid_floor) from_scratch=1 time_limit=5:30:00 tag=contact030_pid_floor
+            cost_limit=0.030 train_args=("${pid_floor_args[@]}") ;;
         eval083) ;;
         *) echo "unknown arm '$arm'" >&2; exit 2 ;;
     esac

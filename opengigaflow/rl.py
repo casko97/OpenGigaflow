@@ -798,6 +798,11 @@ class PPOTrainer:
         model_path = os.path.join(models_dir, model_name)
         if not os.path.exists(model_path):
             torch.save(self.uncompiled_policy.state_dict(), model_path)
+        snapshot_interval = self.config["snapshot_interval"]
+        if snapshot_interval is not None and self.epoch % snapshot_interval == 0:
+            snapshots_dir = os.path.join(path, "snapshots")
+            os.makedirs(snapshots_dir, exist_ok=True)
+            shutil.copy(model_path, os.path.join(snapshots_dir, model_name))
         for old_model_path in glob.glob(os.path.join(models_dir, "model_*.pt")):
             if old_model_path != model_path:
                 os.remove(old_model_path)

@@ -1,3 +1,5 @@
+import contextlib
+
 import pytest
 import torch
 
@@ -85,3 +87,34 @@ def test_segment_sequences_match_one_window_per_row():
             window = sequences[segment_idx : segment_idx + 1, step_idx : step_idx + HISTORY_STEPS]
             window_logits = critic(window, lengths[segment_idx : segment_idx + 1, step_idx : step_idx + 1])
             torch.testing.assert_close(segment_logits[segment_idx * rollout_steps + step_idx], window_logits[0])
+
+
+@pytest.mark.parametrize("fit_fraction,expected_updates", [(1.0, 4), (0.5, 2)])
+def test_fit_fraction_fits_that_share_of_the_segments(fit_fraction, expected_updates):
+    segment_count, rollout_steps, minibatch_segments = 8, 3, 2
+    args = load_config("opengigaflow", overrides=["policy.fused_slot_encoder=false", "train.compile=false"])
+    args["risk"].update({"history_steps": HISTORY_STEPS, "fit_fraction": fit_fraction})
+    args["train"]["device"] = "cpu"
+    env = Drive(config_only=True)
+    torch.manual_seed(0)
+    critic = risk_learning.build_risk_critic(args["risk"], args["policy"], env, "cpu")
+    observation_size = env.single_observation_space.shape[0]
+    learner = risk_learning.RiskLearner(
+        args["risk"],
+        args["train"],
+        critic,
+        segment_count,
+        rollout_steps,
+        segment_count,
+        (observation_size,),
+        torch.float32,
+        minibatch_segments * HISTORY_STEPS * rollout_steps,
+        0.1,
+        contextlib.nullcontext(),
+    )
+    observations = torch.zeros(segment_count, rollout_steps, observation_size)
+    actions = torch.zeros(segment_count, rollout_steps, dtype=torch.long)
+    terminals = torch.zeros(segment_count, rollout_steps, dtype=torch.bool)
+    masks = torch.ones(segment_count, rollout_steps, dtype=torch.bool)
+    _, stats = learner.update(observations, actions, terminals, masks)
+    assert stats["risk_critic_updates"] == expected_updates

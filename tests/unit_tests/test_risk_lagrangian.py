@@ -12,6 +12,10 @@ def lagrangian_config(**overrides):
         "lambda_initial": 1.0,
         "lambda_learning_rate": 0.1,
         "lambda_max": None,
+        "proportional_gain": 0.0,
+        "derivative_gain": 0.0,
+        "gap_smoothing_alpha": 1.0,
+        "lambda_min": 0.0,
         "threshold_mode": "fixed",
         "cost_limit": 0.01,
         "ewma_alpha": 0.1,
@@ -186,6 +190,10 @@ def crash_config(**overrides):
         "lambda_initial": 0.1,
         "lambda_learning_rate": 0.1,
         "lambda_max": None,
+        "proportional_gain": 0.0,
+        "derivative_gain": 0.0,
+        "gap_smoothing_alpha": 1.0,
+        "lambda_min": 0.0,
     }
     config.update(overrides)
     return config
@@ -219,3 +227,72 @@ def test_crash_state_round_trips():
     restored = risk_learning.CrashLagrangian(crash_config(tightening=0.1))
     restored.load_state_dict(crash.state_dict())
     assert restored.state_dict() == crash.state_dict()
+
+
+def test_pid_terms_add_to_the_integral_and_leave_it_unchanged():
+    plain = risk_learning.CrashLagrangian(crash_config())
+    pid = risk_learning.CrashLagrangian(crash_config(proportional_gain=0.4, derivative_gain=2.0))
+    for crash in (plain, pid):
+        crash.update(0.05)
+        crash.update(0.06)
+    assert math.isclose(pid.controller.integral, plain.multiplier, rel_tol=1e-9)
+    assert math.isclose(pid.multiplier, plain.multiplier + 0.4 * 0.2 + 2.0 * 0.2, rel_tol=1e-9)
+
+
+def test_proportional_term_lets_go_once_the_gap_closes_and_derivative_ignores_falling_risk():
+    crash = risk_learning.CrashLagrangian(crash_config(proportional_gain=0.4, derivative_gain=2.0))
+    crash.update(0.075)
+    assert math.isclose(crash.multiplier, 0.15 + 0.4 * 0.5, rel_tol=1e-9)
+    crash.update(0.05)
+    assert math.isclose(crash.multiplier, 0.15, rel_tol=1e-9)
+
+
+def test_gap_smoothing_damps_a_single_noisy_rollout():
+    crash = risk_learning.CrashLagrangian(crash_config(proportional_gain=1.0, gap_smoothing_alpha=0.2))
+    crash.update(0.05)
+    crash.update(0.075)
+    assert math.isclose(crash.multiplier, crash.controller.integral + 0.2 * 0.5, rel_tol=1e-9)
+
+
+def test_pid_lambda_and_its_integral_stay_within_the_bounds():
+    crash = risk_learning.CrashLagrangian(crash_config(proportional_gain=5.0, lambda_max=0.5))
+    for _ in range(20):
+        crash.update(0.5)
+    assert crash.multiplier == 0.5 and crash.controller.integral == 0.5
+    crash.update(0.0)
+    assert crash.multiplier == crash.controller.integral and math.isclose(crash.controller.integral, 0.4, rel_tol=1e-9)
+
+
+def test_proportional_term_never_pulls_lambda_below_the_integral():
+    plain = risk_learning.RiskLagrangian(lagrangian_config())
+    pid = risk_learning.RiskLagrangian(lagrangian_config(proportional_gain=5.0, derivative_gain=2.0))
+    for lagrangian in (plain, pid):
+        lagrangian.update(0.005, 0.0)
+    assert math.isclose(pid.multiplier, plain.multiplier, rel_tol=1e-9)
+
+
+def test_lambda_and_its_integral_drain_only_to_the_floor_and_rise_from_it_at_once():
+    lagrangian = risk_learning.RiskLagrangian(lagrangian_config(lambda_initial=0.3, lambda_min=0.2))
+    for _ in range(100):
+        lagrangian.update(0.0, 0.0)
+    assert lagrangian.multiplier == 0.2 and lagrangian.controller.integral == 0.2
+    lagrangian.update(0.02, 0.0)
+    assert math.isclose(lagrangian.multiplier, 0.2 + 0.1, rel_tol=1e-9)
+
+
+def test_crash_lambda_drains_only_to_its_floor():
+    crash = risk_learning.CrashLagrangian(crash_config(lambda_min=0.05, proportional_gain=0.4))
+    for _ in range(100):
+        crash.update(0.0)
+    assert crash.multiplier == 0.05
+
+
+def test_pid_state_round_trips_into_the_same_next_step():
+    config = lagrangian_config(proportional_gain=0.4, derivative_gain=2.0, gap_smoothing_alpha=0.3)
+    lagrangian = risk_learning.RiskLagrangian(config)
+    lagrangian.update(0.012, 0.0)
+    restored = risk_learning.RiskLagrangian(config)
+    restored.load_state_dict(lagrangian.state_dict())
+    for controlled in (lagrangian, restored):
+        controlled.update(0.015, 0.0)
+    assert restored.state_dict() == lagrangian.state_dict()

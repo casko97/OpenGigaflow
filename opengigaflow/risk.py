@@ -15,7 +15,7 @@ THRESHOLD_MODE_EWAF = "ewaf"
 ADVANTAGE_STD_EPSILON = 1e-8
 # measured risk is never negative, so the relative gap is at least -1; this bounds the rise to the same speed
 MAX_RELATIVE_RISK_GAP = 1.0
-RISK_STATE_VERSION = 2
+RISK_STATE_VERSION = 3
 EMBEDDING_REFRESH_CHUNK_ROWS = 16384
 RISK_COMPONENT_NAMES = {binding.RISK_LATENT_IDX: "latent", binding.RISK_TRANSIENT_IDX: "transient"}
 RISK_CRITIC_POLICY_KEYS = (
@@ -155,7 +155,7 @@ class RiskHistory:
         extended_lengths = torch.clamp(self.lengths[agents] + 1, max=self.prior_steps)
         self.lengths[agents] = extended_lengths.masked_fill(episode_ended, 0)
 
-    def refresh_embeddings(self, critic, amp_context):
+    def refresh_embeddings(self, embed, amp_context):
         """Re-embed the stored observations after a critic update, so rollout windows match the current weights."""
         if self.prior_steps == 0:
             return
@@ -165,12 +165,45 @@ class RiskHistory:
         with torch.no_grad(), amp_context:
             for start in range(0, flat_observations.shape[0], EMBEDDING_REFRESH_CHUNK_ROWS):
                 end = start + EMBEDDING_REFRESH_CHUNK_ROWS
-                flat_embeddings[start:end] = critic.embed(flat_observations[start:end].float()).float()
+                flat_embeddings[start:end] = embed(flat_observations[start:end].float()).float()
 
 
-def step_multiplier(multiplier, learning_rate, measured, limit, multiplier_max):
-    relative_gap = min((measured - limit) / limit, MAX_RELATIVE_RISK_GAP)
-    return min(max(multiplier + learning_rate * relative_gap, 0.0), multiplier_max)
+class MultiplierController:
+    """PID control (Stooke et al., 2020) of one lambda on the relative gap between measured risk and its limit."""
+
+    def __init__(self, config):
+        self.integral_gain = config["lambda_learning_rate"]
+        self.proportional_gain = config["proportional_gain"]
+        self.derivative_gain = config["derivative_gain"]
+        self.gap_smoothing_alpha = config["gap_smoothing_alpha"]
+        self.multiplier_min = config["lambda_min"]
+        self.multiplier_max = math.inf if config["lambda_max"] is None else config["lambda_max"]
+        self.integral = config["lambda_initial"]
+        self.multiplier = config["lambda_initial"]
+        self.smoothed_gap = None
+
+    def step(self, measured, limit):
+        relative_gap = min((measured - limit) / limit, MAX_RELATIVE_RISK_GAP)
+        previous_gap = relative_gap if self.smoothed_gap is None else self.smoothed_gap
+        self.smoothed_gap = previous_gap + self.gap_smoothing_alpha * (relative_gap - previous_gap)
+        # P and D only add pressure, so below the limit lambda follows the integral alone
+        gap_excess = max(self.smoothed_gap, 0.0)
+        gap_rise = max(self.smoothed_gap - previous_gap, 0.0)
+        self.integral = self._bounded(self.integral + self.integral_gain * relative_gap)
+        self.multiplier = self._bounded(
+            self.integral + self.proportional_gain * gap_excess + self.derivative_gain * gap_rise
+        )
+
+    def _bounded(self, value):
+        return min(max(value, self.multiplier_min), self.multiplier_max)
+
+    def state_dict(self):
+        return {"multiplier": self.multiplier, "integral": self.integral, "smoothed_gap": self.smoothed_gap}
+
+    def load_state_dict(self, state):
+        self.multiplier = state["multiplier"]
+        self.integral = state["integral"]
+        self.smoothed_gap = state["smoothed_gap"]
 
 
 def combine_advantages(task_advantages, risk_terms, masks):
@@ -201,9 +234,11 @@ class RiskLagrangian:
         self.ewaf_keep_weight = 0.5
         self.ewaf_adapt_weight = 0.5
         self.previous_measured_risk = None
-        self.lambda_learning_rate = lagrangian_config["lambda_learning_rate"]
-        self.lambda_max = math.inf if lagrangian_config["lambda_max"] is None else lagrangian_config["lambda_max"]
-        self.multiplier = lagrangian_config["lambda_initial"]
+        self.controller = MultiplierController(lagrangian_config)
+
+    @property
+    def multiplier(self):
+        return self.controller.multiplier
 
     def threshold(self):
         if self.threshold_mode == THRESHOLD_MODE_FIXED:
@@ -214,10 +249,12 @@ class RiskLagrangian:
 
     def update(self, measured_risk, collision_rate):
         threshold = self.threshold()
-        self.multiplier = step_multiplier(
-            self.multiplier, self.lambda_learning_rate, measured_risk, threshold, self.lambda_max
-        )
-        stats = {"risk_lambda": self.multiplier, "risk_threshold": threshold}
+        self.controller.step(measured_risk, threshold)
+        stats = {
+            "risk_lambda": self.multiplier,
+            "risk_lambda_integral": self.controller.integral,
+            "risk_threshold": threshold,
+        }
         if self.threshold_mode == THRESHOLD_MODE_EWMA:
             self._update_ewma(measured_risk)
             stats["risk_forecast"] = self.risk_forecast
@@ -248,7 +285,7 @@ class RiskLagrangian:
 
     def state_dict(self):
         return {
-            "multiplier": self.multiplier,
+            **self.controller.state_dict(),
             "risk_forecast": self.risk_forecast,
             "ewaf_threshold": self.ewaf_threshold,
             "ewaf_keep_weight": self.ewaf_keep_weight,
@@ -257,7 +294,7 @@ class RiskLagrangian:
         }
 
     def load_state_dict(self, state):
-        self.multiplier = state["multiplier"]
+        self.controller.load_state_dict(state)
         self.risk_forecast = state["risk_forecast"]
         self.ewaf_threshold = state["ewaf_threshold"]
         self.ewaf_keep_weight = state["ewaf_keep_weight"]
@@ -272,21 +309,25 @@ class CrashLagrangian:
         self.rate_limit = crash_config["rate_limit"]
         self.tightening = crash_config["tightening"]
         self.forecast_alpha = crash_config["forecast_alpha"]
-        self.lambda_learning_rate = crash_config["lambda_learning_rate"]
-        self.lambda_max = math.inf if crash_config["lambda_max"] is None else crash_config["lambda_max"]
-        self.multiplier = crash_config["lambda_initial"]
+        self.controller = MultiplierController(crash_config)
         self.rate_forecast = None
         self.limit = self.rate_limit if self.tightening is None else 1.0
 
+    @property
+    def multiplier(self):
+        return self.controller.multiplier
+
     def stats(self):
-        return {"risk_crash_lambda": self.multiplier, "risk_crash_limit": self.limit}
+        return {
+            "risk_crash_lambda": self.multiplier,
+            "risk_crash_lambda_integral": self.controller.integral,
+            "risk_crash_limit": self.limit,
+        }
 
     def update(self, crash_rate):
         if self.tightening is not None:
             self._tighten_limit(crash_rate)
-        self.multiplier = step_multiplier(
-            self.multiplier, self.lambda_learning_rate, crash_rate, self.limit, self.lambda_max
-        )
+        self.controller.step(crash_rate, self.limit)
 
     def _tighten_limit(self, crash_rate):
         if self.rate_forecast is None:
@@ -295,10 +336,10 @@ class CrashLagrangian:
         self.limit = max(self.rate_limit, min(self.limit, (1.0 - self.tightening) * self.rate_forecast))
 
     def state_dict(self):
-        return {"multiplier": self.multiplier, "rate_forecast": self.rate_forecast, "limit": self.limit}
+        return {**self.controller.state_dict(), "rate_forecast": self.rate_forecast, "limit": self.limit}
 
     def load_state_dict(self, state):
-        self.multiplier = state["multiplier"]
+        self.controller.load_state_dict(state)
         self.rate_forecast = state["rate_forecast"]
         self.limit = state["limit"]
 
@@ -330,6 +371,15 @@ class RiskLearner:
         self.component_weights = critic.component_weights
         self.gae_lambda = risk_config["gae_lambda"]
         self.update_epochs = risk_config["update_epochs"]
+        self.fit_fraction = risk_config["fit_fraction"]
+        self.embed = critic.embed
+        self.window_logits = critic.risk_logits
+        self.sequence_logits = critic
+        if train_config["compile"] and risk_config["compile"]:
+            compile_kwargs = {"mode": train_config["compile_mode"], "fullgraph": train_config["compile_fullgraph"]}
+            self.embed = torch.compile(critic.embed, **compile_kwargs)
+            self.window_logits = torch.compile(critic.risk_logits, **compile_kwargs)
+            self.sequence_logits = torch.compile(critic, **compile_kwargs)
         self.use_value_bootstrapping = train_config["use_value_bootstrapping"]
         self.max_grad_norm = train_config["max_grad_norm"]
         # as many windows per step as when each window ran the backbone history_steps times within a PPO minibatch
@@ -364,14 +414,14 @@ class RiskLearner:
                 torch.distributed.broadcast(parameter.data, src=0)
 
     def begin_rollout(self):
-        self.history.refresh_embeddings(self.critic, self.amp_context)
+        self.history.refresh_embeddings(self.embed, self.amp_context)
 
     def record_step(self, agents, batch_rows, step_idx, observations, action_logits, costs, truncated, episode_ended):
         with torch.no_grad():
             with self.amp_context:
-                embeddings = self.critic.embed(observations)
+                embeddings = self.embed(observations)
             history_lengths = self.history.lengths[agents]
-            cost_logits = self.critic.risk_logits(self.history.embedding_windows(agents, embeddings), history_lengths)
+            cost_logits = self.window_logits(self.history.embedding_windows(agents, embeddings), history_lengths)
             component_values = drive_torch.risk_component_values(cost_logits, action_logits)
             scaled_costs = costs * self.cost_scales
             if self.use_value_bootstrapping:
@@ -430,15 +480,23 @@ class RiskLearner:
         if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
             return
         world_size = torch.distributed.get_world_size()
-        for parameter in self.critic.parameters():
-            torch.distributed.all_reduce(parameter.grad, op=torch.distributed.ReduceOp.SUM)
-            parameter.grad /= world_size
+        gradients = [parameter.grad for parameter in self.critic.parameters()]
+        flat_gradients = torch._utils._flatten_dense_tensors(gradients)
+        torch.distributed.all_reduce(flat_gradients, op=torch.distributed.ReduceOp.SUM)
+        flat_gradients /= world_size
+        for gradient, averaged in zip(gradients, torch._utils._unflatten_dense_tensors(flat_gradients, gradients)):
+            gradient.copy_(averaged)
 
     def _fit_critic(self, observations, actions, returns, masks):
         component_count = returns.shape[2]
         valid_segments = trim_to_global_minimum(
             torch.nonzero(masks.any(dim=1), as_tuple=False).flatten(), self.generator
         )
+        if self.fit_fraction < 1.0:
+            # every rank holds the same count after the trim, so every rank keeps the same count
+            fit_count = math.ceil(self.fit_fraction * valid_segments.numel())
+            kept = torch.randperm(valid_segments.numel(), generator=self.generator)[:fit_count]
+            valid_segments = valid_segments[kept.to(valid_segments.device)]
         segment_count = valid_segments.numel()
         update_count = 0
         loss_sum = torch.zeros((), device=returns.device)
@@ -452,7 +510,9 @@ class RiskLearner:
                     [self.history_prefix[minibatch_segments], observations[minibatch_segments]], dim=1
                 )
                 with self.amp_context:
-                    cost_logits = self.critic(observation_sequences.float(), self.history_lengths[minibatch_segments])
+                    cost_logits = self.sequence_logits(
+                        observation_sequences.float(), self.history_lengths[minibatch_segments]
+                    )
                 fit_logits = drive_torch.taken_cost_logits(cost_logits.float(), actions[minibatch_segments].reshape(-1))
                 minibatch_returns = returns[minibatch_segments].reshape(-1, component_count)
                 minibatch_masks = masks[minibatch_segments].reshape(-1, 1).float()

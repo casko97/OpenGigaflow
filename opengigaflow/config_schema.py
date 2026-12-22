@@ -358,6 +358,7 @@ class TrainingConfig:
     initial_policy_path: str | None = None
     policy_warmup_epochs: int = _constrained_field(NONNEGATIVE_INT_CONSTRAINT, 0)
     checkpoint_interval: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
+    snapshot_interval: int | None = _constrained_field(POSITIVE_INT_CONSTRAINT)
     batch_size: int | str = MISSING
     min_batch_size: int | None = _constrained_field(POSITIVE_INT_CONSTRAINT)
     minibatch_size: int = _constrained_field(POSITIVE_INT_CONSTRAINT)
@@ -441,6 +442,10 @@ class CrashLagrangianConfig:
     forecast_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.1)
     lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.1)
     lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.05)
+    proportional_gain: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
+    derivative_gain: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
+    gap_smoothing_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.3)
+    lambda_min: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
     lambda_max: float | None = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, None)
 
 
@@ -449,6 +454,10 @@ class RiskLagrangianConfig:
     enabled: bool = False
     lambda_initial: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 1.0)
     lambda_learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.03)
+    proportional_gain: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
+    derivative_gain: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
+    gap_smoothing_alpha: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.3)
+    lambda_min: float = _constrained_field(NONNEGATIVE_NUMBER_CONSTRAINT, 0.0)
     lambda_max: float | None = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, None)
     threshold_mode: RiskThresholdMode = RiskThresholdMode.fixed
     cost_limit: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.005)
@@ -478,6 +487,8 @@ class RiskConfig:
     gae_lambda: float = _constrained_field(PROBABILITY_CONSTRAINT, 0.95)
     learning_rate: float = _constrained_field(POSITIVE_NUMBER_CONSTRAINT, 0.0003)
     update_epochs: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 1)
+    fit_fraction: float = _constrained_field(PROBABILITY_CONSTRAINT, 1.0)
+    compile: bool = True
     history_steps: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 5)
     tcn_channels: list[int] = field(default_factory=lambda: [32, 16])
     tcn_kernel_size: int = _constrained_field(POSITIVE_INT_CONSTRAINT, 2)
@@ -565,6 +576,9 @@ def _validate_string_selection(value, context, path):
 
 
 def _validate_cross_field_constraints(config, context):
+    train = config["train"]
+    if train["snapshot_interval"] is not None and train["snapshot_interval"] % train["checkpoint_interval"] != 0:
+        _raise_config_error(context, "train.snapshot_interval", "must be a multiple of train.checkpoint_interval")
     env = config["env"]
     if env["min_agents_per_env"] > env["max_agents_per_env"]:
         _raise_config_error(context, "env.min_agents_per_env", "must not exceed env.max_agents_per_env")
@@ -709,6 +723,8 @@ def _validate_risk_config(config, context):
     lagrangian = risk["lagrangian"]
     if not risk["tcn_channels"] or any(channels <= 0 for channels in risk["tcn_channels"]):
         _raise_config_error(context, "risk.tcn_channels", "must be a non-empty list of positive integers")
+    if risk["fit_fraction"] <= 0.0:
+        _raise_config_error(context, "risk.fit_fraction", "must be above 0")
     if risk["latent_weight"] + risk["transient_weight"] <= 0.0:
         _raise_config_error(context, "risk.latent_weight", "and risk.transient_weight must not both be 0")
     if lagrangian["lambda_max"] is not None and lagrangian["lambda_initial"] > lagrangian["lambda_max"]:
@@ -720,6 +736,13 @@ def _validate_risk_config(config, context):
     if lagrangian["ewaf_weight_floor"] >= 0.5:
         _raise_config_error(context, "risk.lagrangian.ewaf_weight_floor", "must be below 0.5")
     crash = lagrangian["crash"]
+    for controller_path, controller in (("risk.lagrangian", lagrangian), ("risk.lagrangian.crash", crash)):
+        if controller["gap_smoothing_alpha"] <= 0.0:
+            _raise_config_error(context, f"{controller_path}.gap_smoothing_alpha", "must be above 0")
+        if controller["lambda_initial"] < controller["lambda_min"]:
+            _raise_config_error(
+                context, f"{controller_path}.lambda_initial", f"must be at least {controller_path}.lambda_min"
+            )
     if crash["enabled"] and not lagrangian["enabled"]:
         _raise_config_error(context, "risk.lagrangian.crash.enabled", "requires risk.lagrangian.enabled")
     if crash["rate_limit"] >= 1.0:

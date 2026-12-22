@@ -11,6 +11,7 @@ Costs below are the maximum, in thin-node GPU-h. The project account is shared a
 | 3. λ on vs off (dry run first) | `COST_LIMIT=<from step 2> bash scripts/berzelius/risk-sweep.sh`, then the same with `CONFIRM=1` | 48 per job; 240 with the defaults |
 | Fine-tuning variants from the pretrained policy, with the disturbed eval (dry run first) | `ARMS="penalty4 nearmiss003" bash scripts/berzelius/risk-finetune.sh`, then the same with `CONFIRM=1` | about 4-5 per run |
 | Eval of a finished run | `RUN_NAME=<run> sbatch -A berzelius-2026-211 scripts/berzelius/risk-eval.sh` | 2 |
+| Full-budget runs from scratch on one fat node (8 GPUs) each, chained 72 h jobs, then both evals (dry run first; `TEST=1` for the two 2 h node-check links) | `ARMS="default penalty critic" bash scripts/berzelius/risk-scratch-full.sh`, then the same with `CONFIRM=1` | 16 per hour per run; 64 for `TEST=1` |
 
 Compare the runs with `python scripts/berzelius/risk_summary.py experiments/<run> ...`. It prints, for each run:
 - SPS

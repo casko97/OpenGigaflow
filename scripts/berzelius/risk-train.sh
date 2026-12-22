@@ -10,7 +10,8 @@
 # Default allocation: 4 thin GPUs x 12 h = 48 GPU-h at most; change it on the sbatch line (--gpus, --time).
 # Submit from the checkout root, once experiments/logs exists:
 #   ARM=critic_only SEED=1 sbatch -A berzelius-2026-211 scripts/berzelius/risk-train.sh [hydra overrides...]
-# Submitting the same RUN_NAME again resumes the run from its trainer_state.pt (e.g. after the wall time ran out).
+# Submitting the same RUN_NAME again resumes the run from its trainer_state.pt (e.g. after the wall time ran out);
+# once the run has its final_model.pt, a submission exits at once.
 # Settings, from the environment:
 #   ARM (required)       baseline     risk off: the PPO reference
 #                        critic_only  risk critic trained alongside, lambda off: the policy is unchanged (step 2)
@@ -85,6 +86,10 @@ fi
 source scripts/berzelius/job_env.sh || exit 1
 set -u
 RUN_DIR=$PD/experiments/$RUN_NAME
+if [ -f "$RUN_DIR/final_model.pt" ]; then
+    echo "$RUN_NAME already finished ($RUN_DIR/final_model.pt exists): nothing to do"
+    exit 0
+fi
 echo "START TIME: $(date)  run $RUN_NAME -> $RUN_DIR  ranks $GPU_COUNT  risk: ${risk_overrides[*]}  start: ${start_overrides[*]}"
 start_gpu_monitor "$RUN_DIR"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1

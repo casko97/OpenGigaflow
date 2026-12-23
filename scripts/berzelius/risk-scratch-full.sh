@@ -11,7 +11,7 @@
 #                                      near-miss score 1
 #                    critic            crash penalty kept; state-value critic on the contact score, fit on half of each
 #                                      rollout's segments, limit 0.030, PID lambda (P 0.05, D 0.5) from and never below
-#                                      0.05, at most 0.2
+#                                      0.05, at most 0.5
 #                    critic_nopenalty  the critic with the collision and offroad penalties out of the reward; lambda from
 #                                      and never below 0.1, at most 0.5
 #   SEEDS ("1")                 e.g. "1 2"
@@ -61,7 +61,7 @@ for arm in $ARMS; do
         penalty) risk_arm=baseline cost_limit=""
             train_args=(env.hazard_penalty_scale=2 env.near_miss_penalty_per_second=0.07 risk.transient_cost=contact) ;;
         critic) train_args=("${critic_args[@]}" risk.lagrangian.lambda_initial=0.05 risk.lagrangian.lambda_min=0.05
-            risk.lagrangian.lambda_max=0.2) ;;
+            risk.lagrangian.lambda_max=0.5) ;;
         critic_nopenalty) no_penalty=1
             train_args=("${critic_args[@]}" risk.lagrangian.lambda_initial=0.1 risk.lagrangian.lambda_min=0.1
                 risk.lagrangian.lambda_max=0.5) ;;
